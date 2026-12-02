@@ -1,0 +1,23 @@
+# Render Blueprint: one Docker web service serving the API and the built React app.
+services:
+  - type: web
+    name: waycast
+    runtime: docker
+    dockerfilePath: ./Dockerfile
+    plan: free
+    healthCheckPath: /api/health/
+    envVars:
+      - key: DJANGO_DEBUG
+        value: "False"
+      - key: DJANGO_SECRET_KEY
+        generateValue: true
+      - key: DJANGO_ALLOWED_HOSTS
+        value: ".onrender.com"
+      - key: CSRF_TRUSTED_ORIGINS
+        value: "https://*.onrender.com"
+      - key: NOMINATIM_URL
+        value: "https://nominatim.openstreetmap.org/search"
+      - key: ORS_API_KEY
+        sync: false
+      - key: OPEN_METEO_API_KEY
+        sync: false

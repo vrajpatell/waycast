@@ -1,0 +1,113 @@
+"""
+Open-Meteo hourly forecasts for many points at once.
+
+* Many coordinates per request (comma-separated), chunked and fetched in parallel.
+* Only the needed hours are requested (`start_hour`/`end_hour`), not whole days.
+* Units are read from each response's `hourly_units` and converted to mph and
+  inches, so a provider-side unit change can't silently skew risk. (With
+  `precipitation_unit=inch` Open-Meteo already returns snowfall in inches;
+  converting it from cm a second time would under-report snow by 2.54x.)
+* Rain rate = `rain` + `showers` (large-scale + convective), both in the hour.
+"""
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Sequence
+from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, timezone
+
+from django.core.cache import cache
+
+from ..domain.forecast import HourlySeries
+from .http import UpstreamError, request_json
+
+HOURLY_VARS = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall"
+CHUNK = 100
+
+_SPEED_TO_MPH = {"mp/h": 1.0, "mph": 1.0, "km/h": 1 / 1.609344, "m/s": 2.2369363, "kn": 1.1507794}
+_DEPTH_TO_IN = {"inch": 1.0, "in": 1.0, "mm": 1 / 25.4, "cm": 1 / 2.54}
+
+
+def _convert(values: list | None, unit: str | None, table: dict[str, float], field: str) -> list[float | None]:
+    if values is None:
+        return []
+    if unit not in table:
+        raise UpstreamError("Weather (Open-Meteo)", f"unexpected unit '{unit}' for {field}")
+    f = table[unit]
+    return [None if v is None else float(v) * f for v in values]
+
+
+def parse_record(rec: dict) -> HourlySeries:
+    hourly = rec.get("hourly") or {}
+    units = rec.get("hourly_units") or {}
+    times = hourly.get("time") or []
+    if not times:
+        raise UpstreamError("Weather (Open-Meteo)", "response had no hourly data")
+    start = datetime.fromisoformat(times[0]).replace(tzinfo=timezone.utc)
+
+    rain = _convert(hourly.get("rain"), units.get("rain"), _DEPTH_TO_IN, "rain")
+    showers = _convert(hourly.get("showers"), units.get("showers", units.get("rain")), _DEPTH_TO_IN, "showers")
+    if showers:
+        rain = [None if r is None and s is None else (r or 0.0) + (s or 0.0) for r, s in zip(rain, showers)]
+    return HourlySeries(
+        start=start,
+        wind_mph=_convert(hourly.get("wind_speed_10m"), units.get("wind_speed_10m"), _SPEED_TO_MPH, "wind"),
+        gust_mph=_convert(hourly.get("wind_gusts_10m"), units.get("wind_gusts_10m", "mp/h"), _SPEED_TO_MPH, "gusts"),
+        rain_in=rain,
+        snow_in=_convert(hourly.get("snowfall"), units.get("snowfall"), _DEPTH_TO_IN, "snowfall"),
+    )
+
+
+def _hour_str(dt: datetime) -> str:
+    return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00")
+
+
+def fetch_series(
+    points: Sequence[tuple[float, float]],
+    start: datetime,
+    end: datetime,
+    *,
+    base_url: str,
+    api_key: str = "",
+    ttl_s: int = 1200,
+    workers: int = 3,
+) -> list[HourlySeries]:
+    """One HourlySeries per input (lat, lon), covering [start, end] on the hour (UTC)."""
+    if not points:
+        return []
+    # Snap to ~0.7 mi so near-duplicate checkpoints across routes share one fetch.
+    keys = [(round(lat, 2), round(lon, 2)) for lat, lon in points]
+    unique = list(dict.fromkeys(keys))
+    chunks = [unique[i : i + CHUNK] for i in range(0, len(unique), CHUNK)]
+    s_str, e_str = _hour_str(start), _hour_str(end)
+
+    def fetch_chunk(chunk: list[tuple[float, float]]) -> list[HourlySeries]:
+        raw = f"{s_str}|{e_str}|" + ";".join(f"{a},{b}" for a, b in chunk)
+        ck = "wx:v2:" + hashlib.sha1(raw.encode()).hexdigest()
+        hit = cache.get(ck)
+        if hit is not None:
+            return hit
+        params = {
+            "latitude": ",".join(f"{a:.2f}" for a, _ in chunk),
+            "longitude": ",".join(f"{b:.2f}" for _, b in chunk),
+            "hourly": HOURLY_VARS,
+            "wind_speed_unit": "mph",
+            "precipitation_unit": "inch",
+            "timezone": "GMT",
+            "start_hour": s_str,
+            "end_hour": e_str,
+        }
+        if api_key:
+            params["apikey"] = api_key
+        data = request_json("Weather (Open-Meteo)", "GET", base_url, params=params)
+        records = data if isinstance(data, list) else [data]
+        if len(records) != len(chunk):
+            raise UpstreamError("Weather (Open-Meteo)", "returned a different number of locations than requested")
+        series = [parse_record(r) for r in records]
+        cache.set(ck, series, ttl_s)
+        return series
+
+    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as pool:
+        results = list(pool.map(fetch_chunk, chunks))
+    by_key = {k: s for chunk, ser in zip(chunks, results) for k, s in zip(chunk, ser)}
+    return [by_key[k] for k in keys]
