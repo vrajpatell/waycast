@@ -1,0 +1,14 @@
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.env
+.pytest_cache/
+.ruff_cache/
+backend/staticfiles/*
+!backend/staticfiles/.gitkeep
+backend/frontend_dist/
+node_modules/
+frontend/dist/
+*.tsbuildinfo
+.DS_Store
