@@ -19,6 +19,7 @@ from datetime import datetime, timezone
 from django.core.cache import cache
 
 from ..domain.forecast import HOUR, HourlySeries
+from ..domain.geo import haversine_mi
 from .http import UpstreamError, request_json
 
 HOURLY_VARS = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall"
@@ -71,6 +72,46 @@ def _hour_str(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00")
 
 
+def query_params(chunk, s_str, e_str):
+    return {
+        "latitude": ",".join(f"{a:.2f}" for a, _ in chunk),
+        "longitude": ",".join(f"{b:.2f}" for _, b in chunk),
+        "hourly": HOURLY_VARS,
+        "wind_speed_unit": "mph",
+        "precipitation_unit": "inch",
+        "timezone": "GMT",
+        "start_hour": s_str,
+        "end_hour": e_str,
+    }
+
+
+def browser_forecast(points, start, end, records):
+    """Plan public browser requests or validate results. Never write supplied data to shared caches."""
+    keys = [(round(lat, 2), round(lon, 2)) for lat, lon in points]
+    unique = list(dict.fromkeys(keys))
+    if records is None:
+        return {
+            "forecast_queries": [
+                query_params(unique[i:i + CHUNK], _hour_str(start), _hour_str(end))
+                for i in range(0, len(unique), CHUNK)
+            ]
+        }
+    if len(records) != len(unique):
+        raise ValueError("Unexpected location count")
+    rows = {}
+    for (lat, lon), rec in zip(unique, records, strict=True):
+        # Open-Meteo returns the model grid centre, which can differ from the requested point.
+        if not haversine_mi(lat, lon, float(rec["latitude"]), float(rec["longitude"])) <= 25:
+            raise ValueError("Location mismatch")
+        if rec.get("utc_offset_seconds") != 0 or len(rec["hourly"]["time"]) != (end - start) // HOUR + 1:
+            raise ValueError("Forecast window mismatch")
+        row = parse_record(rec)
+        if row.start != start or row.end != end:
+            raise ValueError("Forecast start mismatch")
+        rows[lat, lon] = row
+    return [rows[point] for point in keys]
+
+
 def fetch_series(
     points: Sequence[tuple[float, float]],
     start: datetime,
@@ -97,16 +138,7 @@ def fetch_series(
     chunks = [missing[i : i + CHUNK] for i in range(0, len(missing), CHUNK)]
 
     def fetch_chunk(chunk: list[tuple[float, float]]) -> dict[str, HourlySeries]:
-        params = {
-            "latitude": ",".join(f"{a:.2f}" for a, _ in chunk),
-            "longitude": ",".join(f"{b:.2f}" for _, b in chunk),
-            "hourly": HOURLY_VARS,
-            "wind_speed_unit": "mph",
-            "precipitation_unit": "inch",
-            "timezone": "GMT",
-            "start_hour": s_str,
-            "end_hour": e_str,
-        }
+        params = query_params(chunk, s_str, e_str)
         if api_key:
             params["apikey"] = api_key
         data = request_json("Weather (Open-Meteo)", "GET", base_url, params=params)

@@ -129,6 +129,7 @@ export function TripForm({ loading, onSubmit }: Props) {
           </button>
         ))}
       </div>
+      <p className="fineprint">Live trips share corridor coordinates with Open-Meteo. OSRM uses car roads. Check truck restrictions before driving.</p>
     </form>
   );
 }

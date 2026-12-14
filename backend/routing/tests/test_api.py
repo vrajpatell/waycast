@@ -209,3 +209,28 @@ def test_missing_checkpoint_forecast_cannot_recommend_clear_route(monkeypatch):
 
 def test_nan_load_is_rejected():
     assert post(load_weight_lb="NaN").status_code == 400
+
+
+def test_public_forecast_round_trip_is_validated_and_isolated():
+    params = body(browser_weather=True)
+    plan = post(**params).json()
+    records = []
+    for query in plan["forecast_queries"]:
+        assert "apikey" not in query
+        start = datetime.fromisoformat(query["start_hour"])
+        end = datetime.fromisoformat(query["end_hour"])
+        n = (end - start) // timedelta(hours=1) + 1
+        times = [(start + timedelta(hours=h)).isoformat() for h in range(n)]
+        for lat, lon in zip(query["latitude"].split(","), query["longitude"].split(","), strict=True):
+            records.append({
+                "latitude": float(lat), "longitude": float(lon), "utc_offset_seconds": 0,
+                "hourly_units": {"wind_speed_10m": "mph", "rain": "inch", "showers": "inch", "snowfall": "inch"},
+                "hourly": {"time": times, "wind_speed_10m": [55] * n, "rain": [0] * n, "showers": [0] * n, "snowfall": [0] * n},
+            })
+    data = post(**params, records=records).json()
+    assert data["meta"]["browser_weather"] and data["recommendation"]["route_id"] is None
+    assert post(**params).json() == plan
+    assert post(**{**params, "browser_weather": False}).json()["recommendation"]["route_id"] is not None
+    assert post(**params, records=records[:-1]).status_code == 422
+    records[0]["latitude"] = -40
+    assert post(**params, records=records).status_code == 422

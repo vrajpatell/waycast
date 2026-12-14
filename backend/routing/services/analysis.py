@@ -70,6 +70,8 @@ def analyze_trip(
     interval_miles: int,
     hos_enabled: bool = True,
     demo: bool = False,
+    browser_weather: bool = False,
+    records: list[dict] | None = None,
     cfg: Config | None = None,
     now: datetime | None = None,
 ) -> dict[str, Any]:
@@ -120,8 +122,8 @@ def analyze_trip(
                 raise AnalysisError(str(exc)) from exc
             # Label A/B/C by driving time so labels don't move when the ranking changes.
             timelines = sorted((build_timeline(r, cfg.truck_speed_cap_mph) for r in raw_routes), key=lambda t: t.drive_s)
-            if len(timelines) == 3:
-                cache.set(key, (timelines, detour_count), 1200)
+            # Keep partial results stable between the planning and scoring requests.
+            cache.set(key, (timelines, detour_count), 1200 if len(timelines) == 3 else 180)
         else:
             timelines, detour_count = cached
         lap("routing_ms")
@@ -148,13 +150,19 @@ def analyze_trip(
     hm_frames = cfg.heatmap_hours + 1
     win_end = max(win_start + HOUR * hm_frames, floor_hour(last_eta) + 2 * HOUR)
     cp_points = [(cp["lat"], cp["lon"]) for cps in checkpoints for cp in cps]
-    series = sample_weather(cp_points + grid.points, win_start, win_end) if demo else weather.fetch_series(
-        cp_points + grid.points,
-        win_start,
-        win_end,
-        base_url=cfg.open_meteo_url,
-        api_key=cfg.open_meteo_api_key,
-    )
+    points = cp_points + grid.points
+    public_browser = browser_weather and not cfg.open_meteo_api_key and cfg.open_meteo_url == Config.open_meteo_url
+    if demo:
+        series = sample_weather(points, win_start, win_end)
+    elif public_browser:
+        try:
+            series = weather.browser_forecast(points, win_start, win_end, records)
+        except (KeyError, TypeError, ValueError, OverflowError, AttributeError, UpstreamError) as exc:
+            raise AnalysisError("The forecast does not match this trip. Please compare again.") from exc
+        if isinstance(series, dict):
+            return series
+    else:
+        series = weather.fetch_series(points, win_start, win_end, base_url=cfg.open_meteo_url, api_key=cfg.open_meteo_api_key)
     cp_series, grid_series = series[: len(cp_points)], series[len(cp_points) :]
     lap("weather_ms")
 
@@ -248,6 +256,7 @@ def analyze_trip(
         "meta": {
             "routing_provider": timelines[0].provider,
             "weather_provider": "simulated" if demo else "open-meteo",
+            "browser_weather": public_browser and not demo,
             "routes_found": len(ranked),
             "routes_from_detours": detour_count,
             "truck_speed_cap_mph": cfg.truck_speed_cap_mph,
