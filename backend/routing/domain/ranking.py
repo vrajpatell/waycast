@@ -10,9 +10,7 @@ No Travel placed first because it is strictly worse than Severe:
     4. lowest mile-weighted average risk
     5. shortest total trip time (driving + mandatory rest)
 
-Small differences are quantised (miles to the nearest mile, average risk to
-0.05) so that sampling noise such as "0.4 Severe miles" cannot outweigh hours
-of extra driving; ties then fall through to the next criterion.
+Keep sub-mile exposure and compare risk before rounding for the display.
 """
 from __future__ import annotations
 
@@ -20,9 +18,6 @@ from collections.abc import Sequence
 from typing import Any
 
 from .risk import RiskLevel
-
-MILE_STEP = 1.0
-AVG_RISK_STEP = 0.05
 
 LEVEL_KEYS = {
     RiskLevel.NO_TRAVEL: "no_travel_miles",
@@ -51,8 +46,8 @@ def summarize(checkpoints: Sequence[dict[str, Any]], distance_mi: float) -> dict
         sum(int(c["risk"]["level"]) for c in checkpoints) / len(checkpoints) if checkpoints else 1.0
     )
     return {
-        **{k: round(v, 1) for k, v in miles.items()},
-        "avg_risk": round(avg, 2),
+        **{k: round(v, 6) for k, v in miles.items()},
+        "avg_risk": round(avg, 12),
         "max_risk": int(worst),
         "max_risk_label": worst.label,
         "worst_checkpoint_index": worst_idx,
@@ -61,23 +56,19 @@ def summarize(checkpoints: Sequence[dict[str, Any]], distance_mi: float) -> dict
     }
 
 
-def _q(x: float, step: float) -> int:
-    return int(round(float(x) / step))
-
-
 def rank_key(route: dict[str, Any]) -> tuple:
     s = route["summary"]
-    return (
-        _q(s["no_travel_miles"], MILE_STEP),
-        _q(s["severe_miles"], MILE_STEP),
-        _q(s["high_miles"], MILE_STEP),
-        _q(s["avg_risk"], AVG_RISK_STEP),
-        int(route["trip_seconds"]),
-    )
+    return (s["no_travel_miles"], s["severe_miles"], s["high_miles"], s["avg_risk"], route["trip_seconds"])
+
+
+def exposure(n: float) -> str:
+    return f"{n:.3f}".rstrip("0").rstrip(".") if n >= 0.001 else "<0.001"
 
 
 def fmt_duration(seconds: float) -> str:
     seconds = int(abs(seconds))
+    if seconds < 60:
+        return f"{seconds}s"
     h, m = divmod(round(seconds / 60), 60)
     if h and m:
         return f"{h}h {m}m"
@@ -91,20 +82,21 @@ def _compare(winner: dict, other: dict) -> str:
     name = other["label"]
     dt = other["trip_seconds"] - winner["trip_seconds"]
     time_note = ""
-    if dt < -60:
+    if dt < 0:
         time_note = f", at the cost of {fmt_duration(-dt)} more travel time"
-    elif dt > 60:
+    elif dt > 0:
         time_note = f", and is {fmt_duration(dt)} faster"
 
-    if a[0] != b[0]:
-        return f"has {so['no_travel_miles'] - sw['no_travel_miles']:.0f} fewer No Travel miles than {name}{time_note}"
-    if a[1] != b[1]:
-        return f"has {so['severe_miles'] - sw['severe_miles']:.0f} fewer Severe miles than {name}{time_note}"
-    if a[2] != b[2]:
-        return f"has {so['high_miles'] - sw['high_miles']:.0f} fewer High-risk miles than {name}{time_note}"
+    for i, (key, label) in enumerate((
+        ("no_travel_miles", "No Travel"), ("severe_miles", "Severe"), ("high_miles", "High-risk")
+    )):
+        if a[i] != b[i]:
+            return f"has {exposure(so[key] - sw[key])} fewer {label} miles than {name}{time_note}"
     if a[3] != b[3]:
-        return f"has lower average risk than {name} ({sw['avg_risk']:.2f} vs {so['avg_risk']:.2f}){time_note}"
-    if dt > 60:
+        values = f"{a[3]:.3f} vs {b[3]:.3f}"
+        detail = f" ({values})" if round(a[3], 3) != round(b[3], 3) else ""
+        return f"has lower average risk than {name}{detail}{time_note}"
+    if dt > 0:
         return f"matches {name}'s risk profile and is {fmt_duration(dt)} faster"
     return f"is equivalent to {name}"
 
@@ -114,22 +106,22 @@ def rank_routes(routes: Sequence[dict[str, Any]]) -> tuple[list[dict[str, Any]],
     ordered = sorted(routes, key=rank_key)
     for i, r in enumerate(ordered):
         r["rank"] = i + 1
-        r["recommended"] = i == 0
+        r["recommended"] = i == 0 and r["summary"]["no_travel_miles"] == 0
     best = ordered[0]
     s = best["summary"]
 
     if s["no_travel_miles"] > 0:
         status = "no_travel"
         headline = (
-            f"Every route crosses No Travel conditions at this departure time. "
-            f"{best['label']} has the least exposure, but delaying departure is strongly advised."
+            "Every evaluated route crosses No Travel conditions at this departure time. "
+            "Consider delaying departure and checking the forecast again."
         )
     elif s["severe_miles"] > 0:
         status = "caution"
-        headline = f"{best['label']} is the safest option, but it still includes {s['severe_miles']:.0f} Severe miles."
+        headline = f"{best['label']} is the safest option, but it still includes {exposure(s['severe_miles'])} Severe miles."
     elif s["high_miles"] > 0:
         status = "caution"
-        headline = f"{best['label']} is the safest option; expect {s['high_miles']:.0f} High-risk miles."
+        headline = f"{best['label']} is the safest option with {exposure(s['high_miles'])} High-risk miles."
     else:
         status = "clear"
         headline = f"{best['label']} is recommended: no High, Severe, or No Travel conditions forecast."
@@ -137,7 +129,7 @@ def rank_routes(routes: Sequence[dict[str, Any]]) -> tuple[list[dict[str, Any]],
     reasons = [f"{best['label']} {_compare(best, o)}." for o in ordered[1:]]
     reasons = [r[0].upper() + r[1:] for r in reasons]
     return ordered, {
-        "route_id": best["id"],
+        "route_id": best["id"] if best["recommended"] else None,
         "status": status,
         "headline": headline,
         "reasons": reasons,

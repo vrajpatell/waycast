@@ -18,7 +18,7 @@ from datetime import datetime, timezone
 
 from django.core.cache import cache
 
-from ..domain.forecast import HourlySeries
+from ..domain.forecast import HOUR, HourlySeries
 from .http import UpstreamError, request_json
 
 HOURLY_VARS = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall"
@@ -43,12 +43,21 @@ def parse_record(rec: dict) -> HourlySeries:
     times = hourly.get("time") or []
     if not times:
         raise UpstreamError("Weather (Open-Meteo)", "response had no hourly data")
-    start = datetime.fromisoformat(times[0]).replace(tzinfo=timezone.utc)
+    try:
+        hours = [datetime.fromisoformat(t).replace(tzinfo=timezone.utc) for t in times]
+    except (TypeError, ValueError) as exc:
+        raise UpstreamError("Weather (Open-Meteo)", "invalid forecast timestamp") from exc
+    start = hours[0]
+    if any(t != start + i * HOUR for i, t in enumerate(hours)):
+        raise UpstreamError("Weather (Open-Meteo)", "nonconsecutive forecast hours")
+    for key in ("wind_speed_10m", "rain", "snowfall", "showers"):
+        if len(hourly.get(key) or []) != len(times):
+            raise UpstreamError("Weather (Open-Meteo)", f"incomplete {key} series")
 
     rain = _convert(hourly.get("rain"), units.get("rain"), _DEPTH_TO_IN, "rain")
     showers = _convert(hourly.get("showers"), units.get("showers", units.get("rain")), _DEPTH_TO_IN, "showers")
     if showers:
-        rain = [None if r is None and s is None else (r or 0.0) + (s or 0.0) for r, s in zip(rain, showers)]
+        rain = [None if r is None or s is None else r + s for r, s in zip(rain, showers)]
     return HourlySeries(
         start=start,
         wind_mph=_convert(hourly.get("wind_speed_10m"), units.get("wind_speed_10m"), _SPEED_TO_MPH, "wind"),
@@ -83,7 +92,7 @@ def fetch_series(
 
     def fetch_chunk(chunk: list[tuple[float, float]]) -> list[HourlySeries]:
         raw = f"{s_str}|{e_str}|" + ";".join(f"{a},{b}" for a, b in chunk)
-        ck = "wx:v2:" + hashlib.sha1(raw.encode()).hexdigest()
+        ck = "wx:v3:" + hashlib.sha1(raw.encode()).hexdigest()
         hit = cache.get(ck)
         if hit is not None:
             return hit

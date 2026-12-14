@@ -50,7 +50,7 @@ export function sliceByMiles(coords: LonLat[], cum: number[], from: number, to: 
   const b = Math.min(cum[cum.length - 1], to);
   if (b <= a) return [];
   const out: LonLat[] = [pointAtMile(coords, cum, a)];
-  for (let i = 0; i < coords.length; i++) if (cum[i] > a && cum[i] < b) out.push(coords[i]);
+  for (let i = upperIndex(cum, a); i < coords.length && cum[i] < b; i++) out.push(coords[i]);
   out.push(pointAtMile(coords, cum, b));
   return out;
 }
@@ -66,7 +66,7 @@ export function checkpointSpans(cps: Checkpoint[], total: number): [number, numb
 /** Risk-coloured pieces of a route, one per checkpoint span. */
 export function riskSegments(route: Route): GeoJSON.Feature<GeoJSON.LineString>[] {
   const coords = route.geometry.coordinates;
-  const cum = cumulative(coords, route.distance_miles);
+  const cum = route.vertex_miles ?? cumulative(coords, route.distance_miles);
   return checkpointSpans(route.checkpoints, route.distance_miles)
     .map(([a, b], i) => ({
       type: "Feature" as const,
@@ -83,6 +83,28 @@ export interface TruckState {
   nearest: Checkpoint;
 }
 
+// Routes are immutable for the lifetime of a comparison. Reuse the sorted time
+// profile across the scrubber and map instead of rebuilding it for every frame.
+const profiles = new WeakMap<Route, { t: number; mile: number }[]>();
+
+function profile(route: Route) {
+  const cached = profiles.get(route);
+  if (cached) return cached;
+  const dep = Date.parse(route.departure_iso);
+  const knots: { t: number; mile: number }[] = route.checkpoints.map((cp) => ({ t: cp.elapsed_seconds, mile: cp.mile }));
+
+  for (const s of route.rest_stops) {
+    const t0 = (Date.parse(s.start_iso) - dep) / 1000;
+    const t1 = (Date.parse(s.end_iso) - dep) / 1000;
+    knots.push({ t: t0, mile: s.mile }, { t: t1, mile: s.mile });
+
+  }
+  knots.sort((a, b) => a.t - b.t || a.mile - b.mile);
+
+  profiles.set(route, knots);
+  return knots;
+}
+
 /**
  * Where the truck is `elapsedS` seconds after departure. Uses the checkpoints'
  * wall-clock ETAs (which already include rest) plus each rest stop's
@@ -90,18 +112,11 @@ export interface TruckState {
  */
 export function truckAt(route: Route, elapsedS: number, cum?: number[]): TruckState {
   const coords = route.geometry.coordinates;
-  const c = cum ?? cumulative(coords, route.distance_miles);
-  const dep = Date.parse(route.departure_iso);
-  const knots: { t: number; mile: number }[] = route.checkpoints.map((cp) => ({ t: cp.elapsed_seconds, mile: cp.mile }));
-  let phase: TruckState["phase"] = "driving";
-  for (const s of route.rest_stops) {
-    const t0 = (Date.parse(s.start_iso) - dep) / 1000;
-    const t1 = (Date.parse(s.end_iso) - dep) / 1000;
-    knots.push({ t: t0, mile: s.mile }, { t: t1, mile: s.mile });
-    if (elapsedS >= t0 && elapsedS < t1) phase = s.kind;
-  }
-  knots.sort((a, b) => a.t - b.t || a.mile - b.mile);
-
+  const c = cum ?? route.vertex_miles ?? cumulative(coords, route.distance_miles);
+  const knots = profile(route);
+  const now = Date.parse(route.departure_iso) + elapsedS * 1000;
+  const rest = route.rest_stops.find(s => now >= Date.parse(s.start_iso) && now < Date.parse(s.end_iso));
+  let phase: TruckState["phase"] = rest?.kind ?? "driving";
   let mile: number;
   if (elapsedS <= 0) {
     mile = 0;

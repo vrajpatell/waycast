@@ -24,7 +24,7 @@ function CheckpointTableImpl({ route, intervalMiles, onFocus }: Props) {
       <h3 id="cps-title">
         {route.label} checkpoints <small>every {intervalMiles} mi, weather at the truck's arrival time</small>
       </h3>
-      <table>
+      <div className="table-scroll"><table>
         <thead>
           <tr>
             <th scope="col">Mile</th>
@@ -61,11 +61,11 @@ function CheckpointTableImpl({ route, intervalMiles, onFocus }: Props) {
                 <td>{Math.round(cp.mile)}</td>
                 <td title={`${duration(cp.elapsed_seconds)} after departure`}>{when(cp.eta_iso)}</td>
                 <td className={cp.risk.factors.wind > 1 ? "hot" : ""}>
-                  {Math.round(cp.weather.wind_mph)}
-                  <small> / {Math.round(cp.weather.gust_mph)}</small>
+                  {Number(cp.weather.wind_mph.toFixed(2))}
+                  <small> / {cp.weather.gust_mph == null ? "—" : Math.round(cp.weather.gust_mph)}</small>
                 </td>
-                <td className={cp.risk.factors.rain > 1 ? "hot" : ""}>{cp.weather.rain_in_hr.toFixed(2)}</td>
-                <td className={cp.risk.factors.snow > 1 ? "hot" : ""}>{cp.weather.snow_in_hr.toFixed(2)}</td>
+                <td className={cp.risk.factors.rain > 1 ? "hot" : ""}>{cp.weather.rain_in_hr.toFixed(3)}</td>
+                <td className={cp.risk.factors.snow > 1 ? "hot" : ""}>{cp.weather.snow_in_hr.toFixed(3)}</td>
                 <td>
                   <span className="pill pill-sm" style={{ background: RISK_COLOR[lvl], color: RISK_INK[lvl] }} title={cp.risk.load_reason ?? undefined}>
                     {RISK_LABEL[lvl]}
@@ -76,9 +76,9 @@ function CheckpointTableImpl({ route, intervalMiles, onFocus }: Props) {
             );
           })}
         </tbody>
-      </table>
+      </table></div>
       <p className="cps-foot">
-        Wind shows sustained / gust mph; risk uses sustained wind. * raised by the load-weight rule.
+        Wind shows sustained / gust mph. Rain and snow use in/hr. * Load increased the risk.
       </p>
       {rows.length > 8 && (
         <button type="button" className="link" onClick={() => setOpen((o) => !o)} aria-expanded={open}>

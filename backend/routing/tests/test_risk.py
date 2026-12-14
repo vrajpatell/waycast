@@ -37,10 +37,12 @@ def test_snow_thresholds(inches, level):
     assert classify_snow(inches) == level
 
 
-def test_missing_and_negative_values_are_low():
-    assert classify_wind(None) == R.LOW
+def test_missing_values_cannot_be_classified():
+    with pytest.raises(ValueError):
+        classify_wind(None)
     assert classify_rain(-0.2) == R.LOW
-    assert assess(None, None, None, 80_000).level == R.LOW
+    with pytest.raises(ValueError):
+        assess(None, None, None, 80_000)
 
 
 def test_worst_condition_wins_and_drivers_are_reported():

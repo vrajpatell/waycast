@@ -35,6 +35,7 @@ Load rules can only *raise* a checkpoint's risk, never lower it.
 """
 from __future__ import annotations
 
+import math
 from dataclasses import dataclass, field
 from enum import IntEnum
 
@@ -102,7 +103,9 @@ LOAD_RULES: tuple[tuple[float, float, float, RiskLevel], ...] = (
 
 
 def _classify(value: float | None, bands: tuple[Band, ...]) -> RiskLevel:
-    v = 0.0 if value is None else max(0.0, float(value))
+    if value is None or not math.isfinite(value):
+        raise ValueError("A finite weather observation is required.")
+    v = max(0.0, float(value))
     for band in bands:
         if band.matches(v):
             return band.level
@@ -128,7 +131,7 @@ def load_rule_level(wind_mph: float | None, load_weight_lb: float) -> tuple[Risk
     for lo, hi, min_load, level in LOAD_RULES:
         if lo <= w < hi and load > min_load:
             return level, (
-                f"Wind {w:.0f} mph with a {load:,.0f} lb load "
+                f"Wind {w:g} mph with a {load:,.0f} lb load "
                 f"(> {min_load:,.0f} lb) is {level.label}"
             )
     return None, None

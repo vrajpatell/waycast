@@ -4,7 +4,7 @@ import "maplibre-gl/dist/maplibre-gl.css";
 import type { Analysis, Checkpoint, HeatMetric, Route } from "../types";
 import { RISK_COLOR, RISK_LABEL, describeDrivers, heatColor, heatOpacity } from "../lib/risk";
 import { cumulative, riskSegments, truckAt } from "../lib/geo";
-import { duration, whenFull } from "../lib/format";
+import { duration, when, whenFull } from "../lib/format";
 
 interface Props {
   analysis: Analysis | null;
@@ -14,6 +14,7 @@ interface Props {
   heatVisible: boolean;
   focus: { routeId: string; index: number; nonce: number } | null;
   onSelect: (id: string) => void;
+  onFocus: (id: string, index: number) => void;
 }
 
 const STYLE: maplibregl.StyleSpecification = {
@@ -55,9 +56,9 @@ function checkpointHtml(route: Route, cp: Checkpoint): string {
       </div>
       <p class="pop-eta">Arrives ${escapeHtml(whenFull(cp.eta_iso))}<br/><span>${duration(cp.elapsed_seconds)} after departure</span></p>
       <dl class="pop-wx">
-        <dt>Wind</dt><dd>${w.wind_mph} mph <span>gusts ${w.gust_mph}</span></dd>
-        <dt>Rain</dt><dd>${w.rain_in_hr.toFixed(2)} in/hr</dd>
-        <dt>Snow</dt><dd>${w.snow_in_hr.toFixed(2)} in/hr</dd>
+        <dt>Wind</dt><dd>${Number(w.wind_mph.toFixed(3))} mph <span>gusts ${w.gust_mph ?? "unavailable"}</span></dd>
+        <dt>Rain</dt><dd>${w.rain_in_hr.toFixed(3)} in/hr</dd>
+        <dt>Snow</dt><dd>${w.snow_in_hr.toFixed(3)} in/hr</dd>
       </dl>
       <p class="pop-why">${escapeHtml(describeDrivers(cp.risk.drivers))}</p>
       ${override}
@@ -87,7 +88,7 @@ function truckEl(): HTMLElement {
   return el;
 }
 
-function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, onSelect }: Props) {
+function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, onSelect, onFocus }: Props) {
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MLMap | null>(null);
   const ready = useRef(false);
@@ -99,9 +100,11 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
   const live = useRef({ analysis, selectedId, hour, metric, onSelect });
   live.current = { analysis, selectedId, hour, metric, onSelect };
 
+  const frame = Math.round(hour);
+  const fit = useRef<() => void>(() => {});
   const selected = analysis?.routes.find((r) => r.id === selectedId) ?? null;
   const selectedCum = useMemo(
-    () => (selected ? cumulative(selected.geometry.coordinates, selected.distance_miles) : null),
+    () => (selected ? selected.vertex_miles ?? cumulative(selected.geometry.coordinates, selected.distance_miles) : null),
     [selected],
   );
 
@@ -115,10 +118,10 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
       features: h.points.map((p, i) => {
         const props: Record<string, number> = { i };
         for (let f = 0; f < h.frames; f++) {
-          props[`risk${f}`] = h.risk[i][f];
-          props[`wind${f}`] = h.wind_mph[i][f];
-          props[`rain${f}`] = h.rain_in_hr[i][f];
-          props[`snow${f}`] = h.snow_in_hr[i][f];
+          props[`risk${f}`] = h.risk[i][f] ?? -1;
+          props[`wind${f}`] = h.wind_mph[i][f] ?? -1;
+          props[`rain${f}`] = h.rain_in_hr[i][f] ?? -1;
+          props[`snow${f}`] = h.snow_in_hr[i][f] ?? -1;
         }
         return { type: "Feature", geometry: { type: "Point", coordinates: p }, properties: props };
       }),
@@ -144,7 +147,7 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
     map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-right");
     mapRef.current = map;
 
-    map.on("load", () => {
+    map.once("style.load", () => {
       map.addSource("heat", { type: "geojson", data: EMPTY });
       map.addSource("routes", { type: "geojson", data: EMPTY });
       map.addSource("segments", { type: "geojson", data: EMPTY });
@@ -247,6 +250,7 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
         .setLngLat([cp.lon, cp.lat])
         .setHTML(checkpointHtml(route, cp))
         .addTo(map);
+      popup.current.getElement().dataset.route = route.id;
     }
     openCp.current = openPopup;
 
@@ -262,10 +266,12 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
       const i = Number(f.properties.i);
       const h = Math.round(live.current.hour);
       const hm = a.heatmap;
-      const lvl = hm.risk[i][h] as 1;
+      if (!hm.points[i]) return;
+      const lvl = hm.risk[i][h] as Checkpoint["risk"]["level"] | null;
       tip.hidden = false;
       tip.style.transform = `translate(${e.point.x + 14}px, ${e.point.y + 14}px)`;
-      tip.innerHTML = `<strong style="color:${RISK_COLOR[lvl]}">${RISK_LABEL[lvl]}</strong> for this load<br/>Wind ${hm.wind_mph[i][h]} mph, rain ${hm.rain_in_hr[i][h].toFixed(2)}, snow ${hm.snow_in_hr[i][h].toFixed(2)} in/hr`;
+      if (!lvl) { tip.textContent = "Forecast unavailable"; return; }
+      tip.innerHTML = `<strong style="color:${RISK_COLOR[lvl]}">${RISK_LABEL[lvl]}</strong> for this load<br/>Wind ${hm.wind_mph[i][h]} mph, rain ${hm.rain_in_hr[i][h]?.toFixed(3)}, snow ${hm.snow_in_hr[i][h]?.toFixed(3)} in/hr`;
     }
 
     return () => {
@@ -326,11 +332,15 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
 
       const b = new maplibregl.LngLatBounds();
       analysis.routes.forEach((r) => r.geometry.coordinates.forEach((c) => b.extend(c)));
-      const narrow = map.getContainer().clientWidth < 700;
-      map.fitBounds(b, {
-        padding: narrow ? { top: 40, bottom: 40, left: 30, right: 30 } : { top: 70, bottom: 210, left: 60, right: 70 },
-        duration: prefersReducedMotion() ? 0 : 900,
-      });
+      fit.current = () => {
+        popup.current?.remove();
+        const tight = map.getContainer().clientWidth < 700;
+        map.fitBounds(b, {
+          padding: { top: tight ? 126 : 112, bottom: tight ? 235 : 216, left: tight ? 24 : 60, right: tight ? 24 : 70 },
+          duration: prefersReducedMotion() ? 0 : 550,
+        });
+      };
+      fit.current();
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analysis, heatData]);
@@ -339,6 +349,7 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
   useEffect(() => {
     whenReady((map) => {
       if (!analysis) return;
+      if (popup.current && popup.current.getElement()?.dataset.route !== selectedId) popup.current.remove();
       const sel = analysis.routes.find((r) => r.id === selectedId);
       (map.getSource("segments") as GeoJSONSource).setData({ type: "FeatureCollection", features: sel ? riskSegments(sel) : [] });
       (map.getSource("rests") as GeoJSONSource).setData({
@@ -367,17 +378,22 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [analysis, selectedId]);
 
-  // 4. Forecast hour / metric: swap paint expressions and move the truck. Runs every animation frame during playback.
+  // Paint only when the displayed hourly forecast changes. Marker motion stays continuous.
   useEffect(() => {
     whenReady((map) => {
       if (!analysis) return;
-      const maxF = analysis.heatmap.frames - 1;
+      if (hoverTip.current) hoverTip.current.hidden = true;
       map.setLayoutProperty("heat", "visibility", heatVisible ? "visible" : "none");
       if (heatVisible) {
-        map.setPaintProperty("heat", "circle-color", heatColor(metric, hour, maxF));
-        map.setPaintProperty("heat", "circle-opacity", heatOpacity(metric, hour, maxF));
+        map.setPaintProperty("heat", "circle-color", heatColor(metric, frame, analysis.rules));
+        map.setPaintProperty("heat", "circle-opacity", heatOpacity(metric, frame, analysis.rules));
       }
-      if (selected && truck.current) {
+    });
+  }, [analysis, frame, metric, heatVisible]);
+
+  useEffect(() => {
+    whenReady(() => {
+      if (analysis && selected && truck.current) {
         const t = Date.parse(analysis.heatmap.start_iso) + hour * 3600_000;
         const state = truckAt(selected, (t - Date.parse(selected.departure_iso)) / 1000, selectedCum ?? undefined);
         truck.current.setLngLat(state.position);
@@ -385,7 +401,7 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
       }
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
-  }, [analysis, hour, metric, heatVisible, selected, selectedCum]);
+  }, [analysis, hour, selected, selectedCum]);
 
   // 5. Focus a checkpoint picked from the table.
   useEffect(() => {
@@ -394,7 +410,8 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
       const route = live.current.analysis?.routes.find((r) => r.id === focus.routeId);
       const cp = route?.checkpoints[focus.index];
       if (!route || !cp) return;
-      map.easeTo({ center: [cp.lon, cp.lat], zoom: Math.max(map.getZoom(), 7), duration: prefersReducedMotion() ? 0 : 600 });
+      // Leave room above the focused point for the popup and the route switcher.
+      map.easeTo({ center: [cp.lon, cp.lat], zoom: Math.max(map.getZoom(), 7), duration: 0, offset: [0, 68] });
       openCp.current(route, cp);
     });
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -403,6 +420,27 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
   return (
     <div className="map-wrap">
       <div ref={box} className="map" role="region" aria-label="Route map" />
+      {analysis && selected && (
+        <section className="map-summary" aria-label="Map route summaries">
+          <div className="map-actions">
+            {analysis.routes.map(r => (
+              <button key={r.id} type="button" onClick={() => onSelect(r.id)} aria-pressed={r.id === selectedId}>
+                <strong>{r.label}</strong>
+                <span className="map-level"><i style={{ background: RISK_COLOR[r.summary.max_risk] }} />{r.summary.max_risk_label}</span>
+                <span>{Math.round(r.distance_miles)} mi · {duration(r.trip_seconds).replace(/ /g, "")}</span>
+              </button>
+            ))}
+          </div>
+          <div className="map-tools">
+            <strong>{analysis.request.demo ? "Simulated" : analysis.recommendation.status === "no_travel" ? "Delay departure" : selected.label}</strong>
+            <span>ETA {when(selected.arrival_iso)}</span>
+            {selected.summary.max_risk > 1 && (
+              <button type="button" onClick={() => onFocus(selected.id, selected.summary.worst_checkpoint_index)}>Worst point</button>
+            )}
+            <button type="button" onClick={() => fit.current()}>Fit routes</button>
+          </div>
+        </section>
+      )}
       <div ref={hoverTip} className="heat-tip" hidden />
     </div>
   );

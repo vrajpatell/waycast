@@ -108,3 +108,12 @@ def test_ors_payload_parsing_spreads_step_durations():
     }
     r = _ors_parse(feature)
     assert r.seg_durations_s == [400.0, 600.0] and r.provider == "openrouteservice-hgv"
+
+
+def test_no_usable_geometry_is_a_routing_error():
+    import pytest
+
+    from routing.providers.routing import RoutingError
+
+    with pytest.raises(RoutingError):
+        three_routes(DEN, SLC, lambda *_: [make_route([[0, 0]])])

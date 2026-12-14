@@ -151,3 +151,61 @@ def test_health_and_rules():
     c = APIClient()
     assert c.get("/api/health/").json() == {"status": "ok"}
     assert c.get("/api/rules/").json()["wind_mph"][0]["threshold"] == 25
+
+
+def test_demo_reuses_real_geometry_without_calling_providers(monkeypatch):
+    def offline(*args, **kwargs):
+        pytest.fail("demo made an external call")
+
+    monkeypatch.setattr(geocoding, "geocode", offline)
+    monkeypatch.setattr(routing, "osrm_routes", offline)
+    monkeypatch.setattr(weather, "fetch_series", offline)
+    data = post(demo=True).json()
+    assert data["request"]["demo"] and data["meta"]["weather_provider"] == "simulated"
+    assert data["recommendation"]["route_id"] == "B"
+    routes = {r["id"]: r for r in data["routes"]}
+    assert routes["A"]["summary"]["no_travel_miles"] > 0
+    assert routes["A"]["trip_seconds"] < routes["B"]["trip_seconds"]
+    for r in routes.values():
+        assert len(r["geometry"]["coordinates"]) == len(r["vertex_miles"])
+        assert r["vertex_miles"][-1] == r["distance_miles"]
+    assert [o["delay_hours"] for o in data["departure_options"]] == [3, 6, 12, 24]
+    assert data["departure_options"][-1]["route_id"] == "A"
+    assert post(demo=True, destination="Chicago, IL").status_code == 400
+
+
+def test_forecast_tracks_exact_departure_and_delays(monkeypatch):
+    def changes(points, start, end, **kwargs):
+        rows = fakes.fake_fetch_series(points, start, end)
+        for row in rows:
+            row.wind_mph = [60, 50] + [10] * (len(row) - 2)
+            row.rain_in = row.snow_in = [0] * len(row)
+        rows[-1].snow_in[-1] = None
+        return rows
+
+    monkeypatch.setattr(weather, "fetch_series", changes)
+    departure = datetime.fromisoformat(body()["departure"]).replace(minute=30)
+    data = post(departure=departure.isoformat()).json()
+    heat = data["heatmap"]
+    assert heat["start_iso"] == departure.isoformat().replace("+00:00", "Z")
+    assert heat["wind_mph"][0][0] == 55 and heat["risk"][0][0] == 5
+    assert heat["risk"][-1][-1] is None
+    assert heat["wind_mph"][0][48] == 10
+    assert not any(r["recommended"] for r in data["routes"])
+    assert data["recommendation"]["route_id"] is None
+    assert data["departure_options"][0]["summary"]["max_risk"] == 1
+
+
+def test_missing_checkpoint_forecast_cannot_recommend_clear_route(monkeypatch):
+    def missing(*args, **kwargs):
+        rows = fakes.fake_fetch_series(*args, **kwargs)
+        rows[0].rain_in[1] = None
+        return rows
+
+    monkeypatch.setattr(weather, "fetch_series", missing)
+    response = post()
+    assert response.status_code == 502 and "checkpoint" in response.json()["error"]
+
+
+def test_nan_load_is_rejected():
+    assert post(load_weight_lb="NaN").status_code == 400

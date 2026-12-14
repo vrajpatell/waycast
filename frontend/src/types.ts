@@ -4,7 +4,7 @@ export type HeatMetric = "risk" | "wind" | "rain" | "snow";
 
 export interface Weather {
   wind_mph: number;
-  gust_mph: number;
+  gust_mph: number | null;
   rain_in_hr: number;
   snow_in_hr: number;
   forecast_hour_iso: string;
@@ -70,6 +70,7 @@ export interface Route {
   car_duration_seconds: number;
   departure_iso: string;
   arrival_iso: string;
+  vertex_miles?: number[];
   geometry: { type: "LineString"; coordinates: [number, number][] };
   checkpoints: Checkpoint[];
   rest_stops: RestStop[];
@@ -77,7 +78,7 @@ export interface Route {
 }
 
 export interface Recommendation {
-  route_id: string;
+  route_id: string | null;
   status: "clear" | "caution" | "no_travel";
   headline: string;
   reasons: string[];
@@ -89,10 +90,10 @@ export interface Heatmap {
   frames: number;
   cell: { lat_deg: number; lon_deg: number; miles: number };
   points: [number, number][];
-  risk: number[][];
-  wind_mph: number[][];
-  rain_in_hr: number[][];
-  snow_in_hr: number[][];
+  risk: (number | null)[][];
+  wind_mph: (number | null)[][];
+  rain_in_hr: (number | null)[][];
+  snow_in_hr: (number | null)[][];
 }
 
 export interface Place {
@@ -103,7 +104,10 @@ export interface Place {
 }
 
 export interface Analysis {
+  departure_options: { delay_hours: number; departure_iso: string; route_id: string | null; summary: RouteSummary }[];
+  rules: Rules;
   request: {
+    demo: boolean;
     origin: string;
     destination: string;
     departure_iso: string;
@@ -127,7 +131,11 @@ export interface Analysis {
   };
 }
 
+export type Band = { threshold: number; level: RiskLevel; strict: boolean };
+export type Rules = Record<"wind_mph" | "rain_in_hr" | "snow_in_hr", Band[]>;
+
 export interface AnalyzeRequest {
+  demo?: boolean;
   origin: string;
   destination: string;
   departure: string;

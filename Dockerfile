@@ -19,4 +19,4 @@ RUN python -m whitenoise.compress ./frontend_dist
 RUN useradd --create-home app && mkdir -p staticfiles && chown -R app /app
 USER app
 EXPOSE 8000
-CMD gunicorn config.wsgi:application --bind 0.0.0.0:${PORT} --workers 2 --threads 4 --timeout 90 --access-logfile -
+CMD gunicorn config.wsgi:application --bind 0.0.0.0:${PORT} --workers 1 --threads 4 --timeout 90 --access-logfile -

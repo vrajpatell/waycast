@@ -105,18 +105,14 @@ def iso(dt: datetime) -> str:
 
 def checkpoint_miles(total_mi: float, interval_mi: float) -> list[float]:
     """
-    0, k, 2k, ... plus the destination. If the last interval mark falls within
-    1 mile of the destination it is moved onto the destination instead of
-    producing two near-duplicate checkpoints.
+    Keep every interval mark, even when the destination is a short distance beyond it.
     """
     marks = [0.0]
     m = interval_mi
     while m < total_mi - 1e-9:
         marks.append(m)
         m += interval_mi
-    if len(marks) > 1 and total_mi - marks[-1] < 1.0:
-        marks[-1] = total_mi
-    elif total_mi > 0:
+    if total_mi > 0:
         marks.append(total_mi)
     return marks
 
@@ -144,19 +140,19 @@ def sample_checkpoints(
         out.append(
             {
                 "index": idx,
-                "mile": round(mile, 1),
+                "mile": round(mile, 6),
                 "lat": round(lat, 5),
                 "lon": round(lon, 5),
                 "drive_seconds": int(round(drive_s)),
                 "elapsed_seconds": int(round(elapsed)),
-                "eta_iso": iso(dep + timedelta(seconds=elapsed)),
+                "eta_iso": iso(dep + timedelta(seconds=round(elapsed))),
             }
         )
     n = len(marks)
     for i in range(n):
         lo = 0.0 if i == 0 else (marks[i - 1] + marks[i]) / 2
         hi = tl.distance_mi if i == n - 1 else (marks[i] + marks[i + 1]) / 2
-        out[i]["segment_miles"] = round(max(0.0, hi - lo), 3)
+        out[i]["segment_miles"] = round(max(0.0, hi - lo), 6)
     return out
 
 
@@ -170,7 +166,7 @@ def locate_rest_stops(tl: TruckTimeline, departure: datetime, hos_enabled: bool)
         stops.append(
             {
                 "kind": s.kind,
-                "mile": round(mile, 1),
+                "mile": round(mile, 6),
                 "lat": round(lat, 5),
                 "lon": round(lon, 5),
                 "start_iso": iso(start),

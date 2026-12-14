@@ -35,9 +35,10 @@ export function TripForm({ loading, onSubmit }: Props) {
     const weight = Number(w);
     if (!o.trim() || !d.trim()) return fail("Enter both an origin and a destination.");
     if (o.trim().toLowerCase() === d.trim().toLowerCase()) return fail("Origin and destination must be different places.");
-    if (!Number.isFinite(weight) || weight < 0 || weight > 120000) return fail("Load weight must be between 0 and 120,000 lb.");
+    if (!w.trim() || !Number.isFinite(weight) || weight < 0 || weight > 120000) return fail("Load weight must be between 0 and 120,000 lb.");
     const dep = new Date(departure);
     if (Number.isNaN(dep.getTime())) return fail("Pick a departure date and time.");
+    if (departure < min || departure > max) return fail("Choose a departure within the next seven days.");
     setProblem(null);
     return { origin: o.trim(), destination: d.trim(), departure: dep.toISOString(), load_weight_lb: weight, interval_miles: interval, hos_enabled: hos };
   }
@@ -52,12 +53,12 @@ export function TripForm({ loading, onSubmit }: Props) {
     if (req) onSubmit(req);
   }
 
-  function pickSample(s: (typeof SAMPLES)[number]) {
+  function pickSample(s: (typeof SAMPLES)[number], demo = false) {
     setOrigin(s.from);
     setDestination(s.to);
-    setLoad(String(s.load));
-    const req = build(s.from, s.to, String(s.load));
-    if (req) onSubmit(req);
+    if (!demo) setLoad(String(s.load));
+    const req = build(s.from, s.to, demo ? load : String(s.load));
+    if (req) onSubmit({ ...req, demo });
   }
 
   return (
@@ -92,7 +93,7 @@ export function TripForm({ loading, onSubmit }: Props) {
         </label>
         <label className="field">
           <span>Load weight <small>lb</small></span>
-          <input type="number" inputMode="numeric" min={0} max={120000} step={500} value={load} onChange={(e) => setLoad(e.target.value)} required />
+          <input type="number" inputMode="numeric" min={0} max={120000} step={1} value={load} onChange={(e) => setLoad(e.target.value)} required />
         </label>
       </div>
 
@@ -119,7 +120,9 @@ export function TripForm({ loading, onSubmit }: Props) {
       </button>
 
       <div className="samples" aria-label="Sample trips">
-        <span>Try</span>
+        <button type="button" className="demo" disabled={loading} onClick={() => pickSample(SAMPLES[0], true)}>
+          Storm demo · simulated
+        </button>
         {SAMPLES.map((s) => (
           <button type="button" key={s.from} disabled={loading} onClick={() => pickSample(s)}>
             {s.from.split(",")[0]} to {s.to.split(",")[0]}
