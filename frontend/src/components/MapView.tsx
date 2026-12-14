@@ -22,14 +22,9 @@ const STYLE: maplibregl.StyleSpecification = {
   sources: {
     base: {
       type: "raster",
-      tiles: ["a", "b", "c", "d"].map((s) => `https://${s}.basemaps.cartocdn.com/rastertiles/voyager_nolabels/{z}/{x}/{y}@2x.png`),
+      tiles: [import.meta.env.VITE_TILE_URL || "https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
       tileSize: 256,
-      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap</a> © <a href="https://carto.com/">CARTO</a>',
-    },
-    labels: {
-      type: "raster",
-      tiles: ["a", "b", "c", "d"].map((s) => `https://${s}.basemaps.cartocdn.com/rastertiles/voyager_only_labels/{z}/{x}/{y}@2x.png`),
-      tileSize: 256,
+      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
     },
   },
   layers: [
@@ -138,7 +133,7 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
       zoom: 3.6,
       minZoom: 2,
       maxZoom: 14,
-      attributionControl: { compact: true },
+      attributionControl: { compact: false },
       dragRotate: false,
       pitchWithRotate: false,
     });
@@ -160,7 +155,7 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
         source: "heat",
         paint: { "circle-blur": 1, "circle-radius": 10, "circle-color": RISK_COLOR[1], "circle-opacity": 0 },
       });
-      map.addLayer({ id: "labels", type: "raster", source: "labels", paint: { "raster-opacity": 0.85 } });
+
       map.addLayer({
         id: "routes-casing",
         type: "line",

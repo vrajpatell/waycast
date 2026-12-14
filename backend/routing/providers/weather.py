@@ -87,15 +87,16 @@ def fetch_series(
     # Snap to ~0.7 mi so near-duplicate checkpoints across routes share one fetch.
     keys = [(round(lat, 2), round(lon, 2)) for lat, lon in points]
     unique = list(dict.fromkeys(keys))
-    chunks = [unique[i : i + CHUNK] for i in range(0, len(unique), CHUNK)]
     s_str, e_str = _hour_str(start), _hour_str(end)
 
-    def fetch_chunk(chunk: list[tuple[float, float]]) -> list[HourlySeries]:
-        raw = f"{s_str}|{e_str}|" + ";".join(f"{a},{b}" for a, b in chunk)
-        ck = "wx:v3:" + hashlib.sha1(raw.encode()).hexdigest()
-        hit = cache.get(ck)
-        if hit is not None:
-            return hit
+    # Cache by location so switching checkpoint intervals reuses the whole corridor.
+    prefix = hashlib.sha256(f"{base_url}|{s_str}|{e_str}".encode()).hexdigest()
+    ids = {point: f"wx:v4:{prefix}:{point[0]}:{point[1]}" for point in unique}
+    cached = cache.get_many(list(ids.values()))
+    missing = [point for point in unique if ids[point] not in cached]
+    chunks = [missing[i : i + CHUNK] for i in range(0, len(missing), CHUNK)]
+
+    def fetch_chunk(chunk: list[tuple[float, float]]) -> dict[str, HourlySeries]:
         params = {
             "latitude": ",".join(f"{a:.2f}" for a, _ in chunk),
             "longitude": ",".join(f"{b:.2f}" for _, b in chunk),
@@ -112,11 +113,12 @@ def fetch_series(
         records = data if isinstance(data, list) else [data]
         if len(records) != len(chunk):
             raise UpstreamError("Weather (Open-Meteo)", "returned a different number of locations than requested")
-        series = [parse_record(r) for r in records]
-        cache.set(ck, series, ttl_s)
+        series = {ids[point]: parse_record(rec) for point, rec in zip(chunk, records, strict=True)}
+        cache.set_many(series, ttl_s)
         return series
 
-    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as pool:
-        results = list(pool.map(fetch_chunk, chunks))
-    by_key = {k: s for chunk, ser in zip(chunks, results) for k, s in zip(chunk, ser)}
-    return [by_key[k] for k in keys]
+    if chunks:
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as pool:
+            for fetched in pool.map(fetch_chunk, chunks):
+                cached.update(fetched)
+    return [cached[ids[point]] for point in keys]

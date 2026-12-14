@@ -10,7 +10,7 @@ import httpx
 log = logging.getLogger(__name__)
 
 USER_AGENT = "Waycast/1.0 (weather-aware truck routing)"
-RETRY_STATUS = {429, 500, 502, 503, 504}
+RETRY_STATUS = {500, 502, 503, 504}
 
 
 class UpstreamError(Exception):
@@ -55,7 +55,7 @@ def request_json(
                 time.sleep(backoff_s * (2**attempt))
                 continue
             if resp.status_code == 429:
-                raise UpstreamError(service, "rate limit reached; please retry in a minute", 429)
+                raise UpstreamError(service, "rate limit reached. Please try later or use the simulated storm demo", 429)
             if resp.status_code >= 400:
                 detail = _detail(resp)
                 raise UpstreamError(service, f"HTTP {resp.status_code}{': ' + detail if detail else ''}", resp.status_code)

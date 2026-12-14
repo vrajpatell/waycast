@@ -14,6 +14,8 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, timezone
 from typing import Any
 
+from django.core.cache import cache
+
 from ..domain.corridor import build_corridor_grid
 from ..domain.forecast import HOUR, floor_hour
 from ..domain.geo import haversine_mi
@@ -107,14 +109,22 @@ def analyze_trip(
         lap("geocode_ms")
 
         # 2. Routes.
-        try:
-            raw_routes, detour_count = routing.three_routes((o.lat, o.lon), (d.lat, d.lon), _routing_fetch(cfg))
-        except routing.RoutingError as exc:
-            raise AnalysisError(str(exc)) from exc
+        profile = "hgv" if cfg.ors_api_key else "car"
+        provider = cfg.ors_base_url if cfg.ors_api_key else cfg.osrm_base_url
+        key = f"roads:v1:{provider}:{profile}:{cfg.truck_speed_cap_mph}:{o.lat}:{o.lon}:{d.lat}:{d.lon}"
+        cached = cache.get(key)
+        if cached is None:
+            try:
+                raw_routes, detour_count = routing.three_routes((o.lat, o.lon), (d.lat, d.lon), _routing_fetch(cfg))
+            except routing.RoutingError as exc:
+                raise AnalysisError(str(exc)) from exc
+            # Label A/B/C by driving time so labels don't move when the ranking changes.
+            timelines = sorted((build_timeline(r, cfg.truck_speed_cap_mph) for r in raw_routes), key=lambda t: t.drive_s)
+            if len(timelines) == 3:
+                cache.set(key, (timelines, detour_count), 1200)
+        else:
+            timelines, detour_count = cached
         lap("routing_ms")
-
-        # 3. Truck timelines; label A/B/C by driving time so labels don't move when the ranking does.
-        timelines = sorted((build_timeline(r, cfg.truck_speed_cap_mph) for r in raw_routes), key=lambda t: t.drive_s)
 
     checkpoints = [sample_checkpoints(tl, dep, interval_miles, hos_enabled) for tl in timelines]
     last_eta = max(datetime.fromisoformat(cps[-1]["eta_iso"].replace("Z", "+00:00")) for cps in checkpoints)
@@ -246,6 +256,7 @@ def analyze_trip(
             "timings_ms": timings,
         },
     }
+
 
 def departure_options(routes, series, departure, load, latest):
     """Re-score fixed itineraries using the same point forecasts. Only compare complete windows."""

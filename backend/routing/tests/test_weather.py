@@ -87,3 +87,30 @@ def test_precision_and_missing_gust():
 def test_provider_gap_cannot_shift_forecasts():
     with pytest.raises(UpstreamError, match="nonconsecutive"):
         parse_record({"hourly": {"time": ["2026-12-03T12:00", "2026-12-03T14:00"]}})
+
+
+def test_location_cache_reuses_points_when_interval_changes(monkeypatch):
+    from django.core.cache import cache
+
+    from routing.providers import weather
+
+    cache.clear()
+    calls = []
+
+    def reply(*args, params):
+        calls.append(params["latitude"])
+        return [
+            record(
+                {"wind_speed_10m": "mph", "rain": "inch", "showers": "inch", "snowfall": "inch"},
+                {"wind_speed_10m": [float(lat), 10], "rain": [0, 0], "showers": [0, 0], "snowfall": [0, 0]},
+            )
+            for lat in params["latitude"].split(",")
+        ]
+
+    monkeypatch.setattr(weather, "request_json", reply)
+    start = utc(2026, 12, 3, 12)
+    a, b, c = (40, -100), (41, -100), (42, -100)
+    weather.fetch_series([a, b], start, start + timedelta(hours=1), base_url="test")
+    rows = weather.fetch_series([b, c, a, b], start, start + timedelta(hours=1), base_url="test")
+    assert calls == ["40.00,41.00", "42.00"]
+    assert [row.wind_mph[0] for row in rows] == [41, 42, 40, 41]
