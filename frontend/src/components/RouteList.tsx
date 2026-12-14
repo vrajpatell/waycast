@@ -35,7 +35,7 @@ export function RiskRibbon({ route, onPick }: { route: Route; onPick?: (i: numbe
 function MilesStat({ value, label, level }: { value: number; label: string; level: 3 | 4 | 5 }) {
   return (
     <div className={`stat${value > 0 ? " stat-hot" : ""}`}>
-      <strong style={value > 0 ? { color: level === 5 ? RISK_COLOR[5] : RISK_COLOR[level] } : undefined}>{Math.round(value)}</strong>
+      <strong style={value > 0 ? { color: level === 5 ? RISK_COLOR[5] : RISK_COLOR[level] } : undefined}>{value > 0 && value < 0.1 ? "<0.1" : Number(value.toFixed(1))}</strong>
       <span>{label} mi</span>
     </div>
   );
@@ -54,7 +54,7 @@ function RouteListImpl({ routes, selectedId, onSelect, onFocusCheckpoint }: Prop
                 <Shield id={r.id} size={26} muted={!r.recommended} />
                 <div className="route-name">
                   <strong>{r.label}</strong>
-                  <span>{r.recommended ? "Recommended" : `Ranked ${r.rank} of ${routes.length}`}</span>
+                  <span>{s.max_risk === 5 ? "Do not travel" : r.recommended ? "Recommended" : `Ranked ${r.rank} of ${routes.length}`}</span>
                 </div>
                 <span className="pill" style={{ background: RISK_COLOR[s.max_risk], color: RISK_INK[s.max_risk] }}>
                   Worst: {s.max_risk_label}

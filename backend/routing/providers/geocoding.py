@@ -1,12 +1,14 @@
 """Nominatim (OpenStreetMap) geocoding, with "lat, lon" pass-through."""
 from __future__ import annotations
 
+import hashlib
 import re
+import time
 from dataclasses import dataclass
 
 from django.core.cache import cache
 
-from .http import request_json
+from .http import UpstreamError, request_json
 
 _LATLON = re.compile(r"^\s*(-?\d{1,2}(?:\.\d+)?)\s*,\s*(-?\d{1,3}(?:\.\d+)?)\s*$")
 
@@ -44,7 +46,7 @@ def geocode(query: str, *, base_url: str, country_codes: str = "", ttl_s: int = 
     if ll:
         return Place(q, f"{ll[0]:.4f}, {ll[1]:.4f}", ll[0], ll[1])
 
-    key = f"geo:v1:{country_codes}:{q.lower()}"
+    key = "geo:v2:" + hashlib.sha256(f"{base_url}:{country_codes}:{q.lower()}".encode()).hexdigest()
     hit = cache.get(key)
     if hit:
         return Place(**hit)
@@ -52,6 +54,12 @@ def geocode(query: str, *, base_url: str, country_codes: str = "", ttl_s: int = 
     params = {"q": q, "format": "jsonv2", "limit": 1, "addressdetails": 0}
     if country_codes:
         params["countrycodes"] = country_codes
+    if base_url.startswith("https://nominatim.openstreetmap.org/"):
+        deadline = time.monotonic() + 6
+        while not cache.add("geo:public-slot", True, timeout=1):
+            if time.monotonic() > deadline:
+                raise UpstreamError("Geocoder (Nominatim)", "busy, please try again shortly", 429)
+            time.sleep(0.1)
     results = request_json("Geocoder (Nominatim)", "GET", base_url, params=params)
     if not results:
         raise GeocodingError(f"Couldn't find a location matching '{q}'. Try adding a state, e.g. 'Denver, CO'.")

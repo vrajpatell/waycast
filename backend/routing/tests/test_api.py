@@ -151,3 +151,86 @@ def test_health_and_rules():
     c = APIClient()
     assert c.get("/api/health/").json() == {"status": "ok"}
     assert c.get("/api/rules/").json()["wind_mph"][0]["threshold"] == 25
+
+
+def test_demo_reuses_real_geometry_without_calling_providers(monkeypatch):
+    def offline(*args, **kwargs):
+        pytest.fail("demo made an external call")
+
+    monkeypatch.setattr(geocoding, "geocode", offline)
+    monkeypatch.setattr(routing, "osrm_routes", offline)
+    monkeypatch.setattr(weather, "fetch_series", offline)
+    data = post(demo=True).json()
+    assert data["request"]["demo"] and data["meta"]["weather_provider"] == "simulated"
+    assert data["recommendation"]["route_id"] == "B"
+    routes = {r["id"]: r for r in data["routes"]}
+    assert routes["A"]["summary"]["no_travel_miles"] > 0
+    assert routes["A"]["trip_seconds"] < routes["B"]["trip_seconds"]
+    for r in routes.values():
+        assert len(r["geometry"]["coordinates"]) == len(r["vertex_miles"])
+        assert r["vertex_miles"][-1] == r["distance_miles"]
+    assert [o["delay_hours"] for o in data["departure_options"]] == [3, 6, 12, 24]
+    assert data["departure_options"][-1]["route_id"] == "A"
+    assert post(demo=True, destination="Chicago, IL").status_code == 400
+
+
+def test_forecast_tracks_exact_departure_and_delays(monkeypatch):
+    def changes(points, start, end, **kwargs):
+        rows = fakes.fake_fetch_series(points, start, end)
+        for row in rows:
+            row.wind_mph = [60, 50] + [10] * (len(row) - 2)
+            row.rain_in = row.snow_in = [0] * len(row)
+        rows[-1].snow_in[-1] = None
+        return rows
+
+    monkeypatch.setattr(weather, "fetch_series", changes)
+    departure = datetime.fromisoformat(body()["departure"]).replace(minute=30)
+    data = post(departure=departure.isoformat()).json()
+    heat = data["heatmap"]
+    assert heat["start_iso"] == departure.isoformat().replace("+00:00", "Z")
+    assert heat["wind_mph"][0][0] == 55 and heat["risk"][0][0] == 5
+    assert heat["risk"][-1][-1] is None
+    assert heat["wind_mph"][0][48] == 10
+    assert not any(r["recommended"] for r in data["routes"])
+    assert data["recommendation"]["route_id"] is None
+    assert data["departure_options"][0]["summary"]["max_risk"] == 1
+
+
+def test_missing_checkpoint_forecast_cannot_recommend_clear_route(monkeypatch):
+    def missing(*args, **kwargs):
+        rows = fakes.fake_fetch_series(*args, **kwargs)
+        rows[0].rain_in[1] = None
+        return rows
+
+    monkeypatch.setattr(weather, "fetch_series", missing)
+    response = post()
+    assert response.status_code == 502 and "checkpoint" in response.json()["error"]
+
+
+def test_nan_load_is_rejected():
+    assert post(load_weight_lb="NaN").status_code == 400
+
+
+def test_public_forecast_round_trip_is_validated_and_isolated():
+    params = body(browser_weather=True)
+    plan = post(**params).json()
+    records = []
+    for query in plan["forecast_queries"]:
+        assert "apikey" not in query
+        start = datetime.fromisoformat(query["start_hour"])
+        end = datetime.fromisoformat(query["end_hour"])
+        n = (end - start) // timedelta(hours=1) + 1
+        times = [(start + timedelta(hours=h)).isoformat() for h in range(n)]
+        for lat, lon in zip(query["latitude"].split(","), query["longitude"].split(","), strict=True):
+            records.append({
+                "latitude": float(lat), "longitude": float(lon), "utc_offset_seconds": 0,
+                "hourly_units": {"wind_speed_10m": "mph", "rain": "inch", "showers": "inch", "snowfall": "inch"},
+                "hourly": {"time": times, "wind_speed_10m": [55] * n, "rain": [0] * n, "showers": [0] * n, "snowfall": [0] * n},
+            })
+    data = post(**params, records=records).json()
+    assert data["meta"]["browser_weather"] and data["recommendation"]["route_id"] is None
+    assert post(**params).json() == plan
+    assert post(**{**params, "browser_weather": False}).json()["recommendation"]["route_id"] is not None
+    assert post(**params, records=records[:-1]).status_code == 422
+    records[0]["latitude"] = -40
+    assert post(**params, records=records).status_code == 422

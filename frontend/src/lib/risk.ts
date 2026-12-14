@@ -1,5 +1,5 @@
 import type { ExpressionSpecification } from "maplibre-gl";
-import type { HeatMetric, RiskLevel } from "../types";
+import type { Band, HeatMetric, RiskLevel, Rules } from "../types";
 
 /** Tier colours. Sign-shop yellow/orange/red, with a deep plum for "No Travel" so it reads as distinct from Severe. */
 export const RISK_COLOR: Record<RiskLevel, string> = {
@@ -36,69 +36,27 @@ export const METRICS: { id: HeatMetric; label: string; unit: string; key: "risk"
   { id: "snow", label: "Snow", unit: "in/hr", key: "snow_in_hr" },
 ];
 
-/**
- * Colour stops per metric. Every stop sits on a threshold from the brief's risk
- * table, so a cell's colour on the Wind layer means the same tier as on the Risk layer.
- */
-const STOPS: Record<Exclude<HeatMetric, "risk">, [number, string, number][]> = {
-  // value, colour, opacity
-  wind: [
-    [0, RISK_COLOR[1], 0.04],
-    [15, RISK_COLOR[1], 0.22],
-    [25, RISK_COLOR[2], 0.55],
-    [35, RISK_COLOR[3], 0.62],
-    [45, RISK_COLOR[4], 0.68],
-    [55, RISK_COLOR[5], 0.75],
-  ],
-  rain: [
-    [0, RISK_COLOR[1], 0],
-    [0.01, RISK_COLOR[1], 0.25],
-    [0.1, RISK_COLOR[2], 0.55],
-    [0.25, RISK_COLOR[3], 0.62],
-    [0.5, RISK_COLOR[4], 0.68],
-    [1.0, RISK_COLOR[5], 0.75],
-  ],
-  snow: [
-    [0, RISK_COLOR[1], 0],
-    [0.05, RISK_COLOR[1], 0.25],
-    [0.5, RISK_COLOR[2], 0.55],
-    [1.0, RISK_COLOR[3], 0.62],
-    [2.0, RISK_COLOR[4], 0.68],
-    [3.0, RISK_COLOR[5], 0.75],
-  ],
-};
-
-export const LEGEND_STOPS = STOPS;
-
-/** Value at fractional hour `t`, linearly blended between the two neighbouring hourly frames. */
-export function blendedValue(metric: HeatMetric, t: number, maxFrame: number): ExpressionSpecification {
-  const h0 = Math.max(0, Math.min(maxFrame, Math.floor(t)));
-  const h1 = Math.min(maxFrame, h0 + 1);
-  const f = Math.max(0, Math.min(1, t - h0));
-  if (f < 0.001 || h0 === h1) return ["to-number", ["get", `${metric}${h0}`]];
-  return [
-    "+",
-    ["*", ["to-number", ["get", `${metric}${h0}`]], 1 - f],
-    ["*", ["to-number", ["get", `${metric}${h1}`]], f],
-  ];
+export function bandsFor(metric: HeatMetric, rules: Rules): Band[] {
+  if (metric === "risk") return ([2, 3, 4, 5] as const).map(level => ({ threshold: level, level, strict: false }));
+  return rules[metric === "wind" ? "wind_mph" : metric === "rain" ? "rain_in_hr" : "snow_in_hr"];
 }
 
-export function heatColor(metric: HeatMetric, t: number, maxFrame: number): ExpressionSpecification {
-  const v = blendedValue(metric, t, maxFrame);
-  if (metric === "risk") {
-    return ["step", v, RISK_COLOR[1], 1.5, RISK_COLOR[2], 2.5, RISK_COLOR[3], 3.5, RISK_COLOR[4], 4.5, RISK_COLOR[5]];
-  }
-  const stops = STOPS[metric].flatMap(([x, c]) => [x, c]);
-  return ["interpolate", ["linear"], v, ...stops] as unknown as ExpressionSpecification;
+/** Use the API's exact inclusive/strict boundaries. Missing cells stay grey.
+ * Rounding a blended category can invent an intermediate hazard that never occurred. */
+export function heatColor(metric: HeatMetric, frame: number, rules: Rules): ExpressionSpecification {
+  const value: ExpressionSpecification = ["get", metric + frame];
+  const tests = bandsFor(metric, rules).slice().reverse().flatMap(band => [
+    [band.strict ? ">" : ">=", ["to-number", value], band.threshold], RISK_COLOR[band.level],
+  ]);
+  return ["case", ["==", ["to-number", value], -1], "#687281", ...tests, RISK_COLOR[1]] as ExpressionSpecification;
 }
 
-export function heatOpacity(metric: HeatMetric, t: number, maxFrame: number): ExpressionSpecification {
-  const v = blendedValue(metric, t, maxFrame);
-  if (metric === "risk") {
-    return ["step", v, 0.1, 1.5, 0.55, 2.5, 0.62, 3.5, 0.7, 4.5, 0.78];
-  }
-  const stops = STOPS[metric].flatMap(([x, , o]) => [x, o]);
-  return ["interpolate", ["linear"], v, ...stops] as unknown as ExpressionSpecification;
+export function heatOpacity(metric: HeatMetric, frame: number, rules: Rules): ExpressionSpecification {
+  const value: ExpressionSpecification = ["get", metric + frame];
+  const low = bandsFor(metric, rules)[0].threshold;
+  return ["case", ["==", ["to-number", value], -1], 0.52,
+    ["interpolate", ["linear"], ["to-number", value], 0, 0, low, 0.55, low * 2, 0.78],
+  ] as ExpressionSpecification;
 }
 
 export function describeDrivers(drivers: string[]): string {

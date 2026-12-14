@@ -78,11 +78,12 @@ class AnalyzeView(APIView):
                 "w": p["load_weight_lb"],
                 "i": p["interval_miles"],
                 "h": p["hos_enabled"],
+                "demo": p["demo"],
             },
             sort_keys=True,
         )
-        key = "analysis:v3:" + hashlib.sha256(key_src.encode()).hexdigest()
-        cached = cache.get(key)
+        key = "analysis:v4:" + hashlib.sha256(key_src.encode()).hexdigest()
+        cached = None if p["browser_weather"] else cache.get(key)
         if cached is not None:
             return Response(cached)
 
@@ -94,6 +95,9 @@ class AnalyzeView(APIView):
                 load_weight_lb=p["load_weight_lb"],
                 interval_miles=p["interval_miles"],
                 hos_enabled=p["hos_enabled"],
+                demo=p["demo"],
+                browser_weather=p["browser_weather"],
+                records=p.get("records"),
             )
         except AnalysisError as exc:
             return Response({"error": str(exc)}, status=status.HTTP_422_UNPROCESSABLE_ENTITY)
@@ -102,7 +106,8 @@ class AnalyzeView(APIView):
             code = status.HTTP_503_SERVICE_UNAVAILABLE if exc.status == 429 else status.HTTP_502_BAD_GATEWAY
             return Response({"error": f"{exc.service} {exc.message}.", "service": exc.service}, status=code)
 
-        cache.set(key, result, settings.ANALYSIS_CACHE_SECONDS)
+        if not p["browser_weather"]:
+            cache.set(key, result, settings.ANALYSIS_CACHE_SECONDS)
         return Response(result)
 
 
