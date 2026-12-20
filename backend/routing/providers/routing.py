@@ -107,6 +107,13 @@ def ors_routes(base_url: str, api_key: str, points: Sequence[LatLon], alternativ
         "instructions": True,
         "units": "m",
     }
+    # HeiGIT limits alternatives to 100 km. A longer straight-line distance
+    # already rules that out. Still request ordinary directions and via routes.
+    if base_url.rstrip("/") == "https://api.heigit.org/openrouteservice" and haversine_mi(*points[0], *points[-1]) * 1.609344 > 100:
+        alternatives = False
+    if len(points) > 2:
+        # Only generated intermediate points may move to a more distant road.
+        body["radiuses"] = [350, *([2000] * (len(points) - 2)), 350]
     if alternatives:
         body["alternative_routes"] = {"target_count": 3, "share_factor": 0.6, "weight_factor": 1.6}
     url = f"{base_url.rstrip('/')}/v2/directions/driving-hgv/geojson"
@@ -140,6 +147,21 @@ def detour_waypoints(origin: LatLon, dest: LatLon) -> list[LatLon]:
     return out
 
 
+def truck_waypoints(origin: LatLon, dest: LatLon) -> list[LatLon]:
+    """Start the example corridor on known roads, never substitute saved geometry for live HGV routes."""
+    points = detour_waypoints(origin, dest)
+    denver, salt_lake = (39.7392, -104.9903), (40.7608, -111.891)
+    if any(haversine_mi(*a, *denver) < 20 and haversine_mi(*b, *salt_lake) < 20
+           for a, b in ((origin, dest), (dest, origin))):
+        # Road points along I-80, I-70 and US-40 from the documented OSM corridor.
+        # Preserve the same eight-request budget and normal acceptance criteria.
+        points[:3] = [(41.68827, -108.83989), (39.27622, -108.24873), (40.52867, -107.58173)]
+    else:
+        # Keep the wider detours and probe the centre as well on sparse roads.
+        points[2] = ((origin[0] + dest[0]) / 2, (origin[1] + dest[1]) / 2)
+    return points
+
+
 @dataclass
 class _Sampled:
     route: ProviderRoute
@@ -149,13 +171,15 @@ class _Sampled:
 def _sample(route: ProviderRoute, step_mi: float) -> _Sampled:
     pts: list[tuple[float, float, float]] = []
     c = route.coords
-    mile, next_mark = 0.0, 0.0
-    for i in range(len(c)):
-        if i:
-            mile += haversine_mi(c[i - 1][1], c[i - 1][0], c[i][1], c[i][0])
-        if mile >= next_mark:
-            pts.append((c[i][1], c[i][0], mile))
-            next_mark = mile + step_mi
+    mile, next_mark = 0.0, step_mi
+    pts.append((c[0][1], c[0][0], 0.0))
+    for (x, y), (xx, yy) in zip(c, c[1:]):
+        length = haversine_mi(y, x, yy, xx)
+        while length and next_mark < mile + length:
+            f = (next_mark - mile) / length
+            pts.append((y + f * (yy - y), x + f * (xx - x), next_mark))
+            next_mark += step_mi
+        mile += length
     pts.append((c[-1][1], c[-1][0], mile))
     return _Sampled(route, pts)
 
@@ -192,7 +216,10 @@ def three_routes(
     max_overlap: float = 0.8,
 ) -> tuple[list[ProviderRoute], int]:
     """Return up to three distinct routes (fastest first) and how many came from detours."""
-    primary = fetch([origin, dest], True)
+    def usable(r):
+        return len(r.coords) >= 2 and r.distance_m > 0 and r.duration_s > 0 and r.coords[0] != r.coords[-1]
+
+    primary = [r for r in fetch([origin, dest], True) if usable(r)]
     if not primary:
         raise RoutingError("No drivable route was found between these locations.")
     base = min(primary, key=lambda r: r.duration_s)
@@ -201,22 +228,26 @@ def three_routes(
         return r.distance_m <= base.distance_m * 1.5 + 8000 and r.duration_s <= base.duration_s * 1.6 + 600
 
     step = max(0.5, base.distance_m / 1609.344 / 300)
+    # Scale proximity on short trips so parallel city roads can still be distinct.
+    radius = min(1.2, base.distance_m / 1609.344 * 0.025)
+    step = min(step, radius) if radius < 1.2 else step
     accepted: list[_Sampled] = []
     for r in sorted(primary, key=lambda r: r.duration_s):
         s = _sample(r, step)
-        if reasonable(r) and not has_spike(s) and (not accepted or overlap_fraction(s, accepted) < max_overlap):
+        if reasonable(r) and not has_spike(s) and (not accepted or overlap_fraction(s, accepted, radius) < max_overlap):
             accepted.append(s)
         if len(accepted) == 3:
             break
 
     from_detours = 0
     if len(accepted) < 3:
-        wps = detour_waypoints(origin, dest)
+        waypoints = truck_waypoints if base.provider == "openrouteservice-hgv" else detour_waypoints
+        wps = waypoints(origin, dest)
 
         def via(wp: LatLon) -> ProviderRoute | None:
             try:
                 rs = fetch([origin, wp, dest], False)
-                return rs[0] if rs else None
+                return rs[0] if rs and usable(rs[0]) else None
             except UpstreamError:
                 return None
 
@@ -228,10 +259,12 @@ def three_routes(
             if not reasonable(r):
                 continue
             s = _sample(r, step)
-            if has_spike(s) or overlap_fraction(s, accepted) >= max_overlap:
+            if has_spike(s) or overlap_fraction(s, accepted, radius) >= max_overlap:
                 continue
             r.via_detour = True
             accepted.append(s)
             from_detours += 1
 
+    if not accepted:
+        raise RoutingError("No suitable route passed the distance and loop checks. Try different endpoints.")
     return [a.route for a in accepted], from_detours

@@ -18,7 +18,8 @@ from datetime import datetime, timezone
 
 from django.core.cache import cache
 
-from ..domain.forecast import HourlySeries
+from ..domain.forecast import HOUR, HourlySeries
+from ..domain.geo import haversine_mi
 from .http import UpstreamError, request_json
 
 HOURLY_VARS = "wind_speed_10m,wind_gusts_10m,rain,showers,snowfall"
@@ -43,12 +44,21 @@ def parse_record(rec: dict) -> HourlySeries:
     times = hourly.get("time") or []
     if not times:
         raise UpstreamError("Weather (Open-Meteo)", "response had no hourly data")
-    start = datetime.fromisoformat(times[0]).replace(tzinfo=timezone.utc)
+    try:
+        hours = [datetime.fromisoformat(t).replace(tzinfo=timezone.utc) for t in times]
+    except (TypeError, ValueError) as exc:
+        raise UpstreamError("Weather (Open-Meteo)", "invalid forecast timestamp") from exc
+    start = hours[0]
+    if any(t != start + i * HOUR for i, t in enumerate(hours)):
+        raise UpstreamError("Weather (Open-Meteo)", "nonconsecutive forecast hours")
+    for key in ("wind_speed_10m", "rain", "snowfall", "showers"):
+        if len(hourly.get(key) or []) != len(times):
+            raise UpstreamError("Weather (Open-Meteo)", f"incomplete {key} series")
 
     rain = _convert(hourly.get("rain"), units.get("rain"), _DEPTH_TO_IN, "rain")
     showers = _convert(hourly.get("showers"), units.get("showers", units.get("rain")), _DEPTH_TO_IN, "showers")
     if showers:
-        rain = [None if r is None and s is None else (r or 0.0) + (s or 0.0) for r, s in zip(rain, showers)]
+        rain = [None if r is None or s is None else r + s for r, s in zip(rain, showers)]
     return HourlySeries(
         start=start,
         wind_mph=_convert(hourly.get("wind_speed_10m"), units.get("wind_speed_10m"), _SPEED_TO_MPH, "wind"),
@@ -60,6 +70,46 @@ def parse_record(rec: dict) -> HourlySeries:
 
 def _hour_str(dt: datetime) -> str:
     return dt.astimezone(timezone.utc).strftime("%Y-%m-%dT%H:00")
+
+
+def query_params(chunk, s_str, e_str):
+    return {
+        "latitude": ",".join(f"{a:.2f}" for a, _ in chunk),
+        "longitude": ",".join(f"{b:.2f}" for _, b in chunk),
+        "hourly": HOURLY_VARS,
+        "wind_speed_unit": "mph",
+        "precipitation_unit": "inch",
+        "timezone": "GMT",
+        "start_hour": s_str,
+        "end_hour": e_str,
+    }
+
+
+def browser_forecast(points, start, end, records):
+    """Plan public browser requests or validate results. Never write supplied data to shared caches."""
+    keys = [(round(lat, 2), round(lon, 2)) for lat, lon in points]
+    unique = list(dict.fromkeys(keys))
+    if records is None:
+        return {
+            "forecast_queries": [
+                query_params(unique[i:i + CHUNK], _hour_str(start), _hour_str(end))
+                for i in range(0, len(unique), CHUNK)
+            ]
+        }
+    if len(records) != len(unique):
+        raise ValueError("Unexpected location count")
+    rows = {}
+    for (lat, lon), rec in zip(unique, records, strict=True):
+        # Open-Meteo returns the model grid centre, which can differ from the requested point.
+        if not haversine_mi(lat, lon, float(rec["latitude"]), float(rec["longitude"])) <= 25:
+            raise ValueError("Location mismatch")
+        if rec.get("utc_offset_seconds") != 0 or len(rec["hourly"]["time"]) != (end - start) // HOUR + 1:
+            raise ValueError("Forecast window mismatch")
+        row = parse_record(rec)
+        if row.start != start or row.end != end:
+            raise ValueError("Forecast start mismatch")
+        rows[lat, lon] = row
+    return [rows[point] for point in keys]
 
 
 def fetch_series(
@@ -78,36 +128,29 @@ def fetch_series(
     # Snap to ~0.7 mi so near-duplicate checkpoints across routes share one fetch.
     keys = [(round(lat, 2), round(lon, 2)) for lat, lon in points]
     unique = list(dict.fromkeys(keys))
-    chunks = [unique[i : i + CHUNK] for i in range(0, len(unique), CHUNK)]
     s_str, e_str = _hour_str(start), _hour_str(end)
 
-    def fetch_chunk(chunk: list[tuple[float, float]]) -> list[HourlySeries]:
-        raw = f"{s_str}|{e_str}|" + ";".join(f"{a},{b}" for a, b in chunk)
-        ck = "wx:v2:" + hashlib.sha1(raw.encode()).hexdigest()
-        hit = cache.get(ck)
-        if hit is not None:
-            return hit
-        params = {
-            "latitude": ",".join(f"{a:.2f}" for a, _ in chunk),
-            "longitude": ",".join(f"{b:.2f}" for _, b in chunk),
-            "hourly": HOURLY_VARS,
-            "wind_speed_unit": "mph",
-            "precipitation_unit": "inch",
-            "timezone": "GMT",
-            "start_hour": s_str,
-            "end_hour": e_str,
-        }
+    # Cache by location so switching checkpoint intervals reuses the whole corridor.
+    prefix = hashlib.sha256(f"{base_url}|{s_str}|{e_str}".encode()).hexdigest()
+    ids = {point: f"wx:v4:{prefix}:{point[0]}:{point[1]}" for point in unique}
+    cached = cache.get_many(list(ids.values()))
+    missing = [point for point in unique if ids[point] not in cached]
+    chunks = [missing[i : i + CHUNK] for i in range(0, len(missing), CHUNK)]
+
+    def fetch_chunk(chunk: list[tuple[float, float]]) -> dict[str, HourlySeries]:
+        params = query_params(chunk, s_str, e_str)
         if api_key:
             params["apikey"] = api_key
         data = request_json("Weather (Open-Meteo)", "GET", base_url, params=params)
         records = data if isinstance(data, list) else [data]
         if len(records) != len(chunk):
             raise UpstreamError("Weather (Open-Meteo)", "returned a different number of locations than requested")
-        series = [parse_record(r) for r in records]
-        cache.set(ck, series, ttl_s)
+        series = {ids[point]: parse_record(rec) for point, rec in zip(chunk, records, strict=True)}
+        cache.set_many(series, ttl_s)
         return series
 
-    with ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as pool:
-        results = list(pool.map(fetch_chunk, chunks))
-    by_key = {k: s for chunk, ser in zip(chunks, results) for k, s in zip(chunk, ser)}
-    return [by_key[k] for k in keys]
+    if chunks:
+        with ThreadPoolExecutor(max_workers=max(1, min(workers, len(chunks)))) as pool:
+            for fetched in pool.map(fetch_chunk, chunks):
+                cached.update(fetched)
+    return [cached[ids[point]] for point in keys]

@@ -1,37 +1,33 @@
-# Loom walkthrough script (about 8 minutes)
+# Waycast walkthrough for Loom
 
-Record at 1440×900 with the hosted app in one tab and the repo in another. Before recording, run each sample trip once so its results are cached and load instantly.
+Aim for seven minutes. Open [Waycast](https://waycast.onrender.com/) and the repository in separate tabs. Set the browser to 100% zoom and keep the system clock and time zone visible in the form. Warm up the free service before recording. Test the public app and the final video in a signed-out window before sharing the links.
 
----
+## 0:00–0:45 · The decision
 
-**0:00–0:40 — What it is**
-"This is Waycast. A driver enters origin, destination, departure time and load weight. It compares three routes by the forecast weather the truck will actually meet at each point, at the time it gets there, and recommends the safest one."
+Start with a practical question. Would you drive an extra 46 minutes to avoid 50 miles of No Travel weather? Show the Denver to Salt Lake City form with 42,000 lb, 25-mile spacing and rest stops enabled. Explain that the public routing profile follows car roads and that a driver must separately check truck restrictions.
 
-**0:40–2:00 — Run a trip** (Denver to Salt Lake City, 42,000 lb, 25 mi)
-- Fill in the form and point out the 10/25/50-mile interval and the rest-stop option.
-- The green guide sign is the recommendation, with one sentence per alternative saying why it lost, including the time trade-off.
-- Route cards: distance, trip time, arrival, worst tier, No Travel/Severe/High miles, average risk, and the risk ribbon by mile.
+## 0:45–1:45 · Compare real routes
 
-**2:00–3:30 — The map**
-- The three routes; the selected one is coloured by risk. Click another route or its shield to switch.
-- Click a checkpoint: ETA, time since departure, wind and gusts, rain, snow, and why it's rated that way. Show an "escalated by load" example if the forecast has one, or switch the load to 45,000 lb to trigger one.
-- Click a table row and the map flies to that checkpoint.
+Pick a departure on the half-hour and click **Compare routes**. Point out the time zone and the three interval choices. Show the actual result. If the forecast is mild, explain that the shortest trip wins when risk is tied. If the provider returns fewer routes, show the notice and explain the overlap and loop filters.
 
-**3:30–5:00 — Heatmap and slider**
-- Press play: the field moves smoothly. Frames are blended between hours, and the scrubber never calls the server.
-- The truck marker moves along the selected route. The strip under the slider is that route on the same time axis; hatched blocks are rest stops.
-- Switch Risk, Wind, Rain and Snow. Every colour stop is a threshold from the brief, and the Risk layer includes the load. Hover a cell for its values.
+## 1:45–3:00 · Demonstrate the storm
 
-**5:00–6:30 — Logic (in the code)**
-- `domain/risk.py`: the table as data. Mention the boundary interpretation (a value on a boundary takes the higher tier; strict ">" only where the brief says ">") and that load rules only ever raise risk.
-- `domain/timeline.py` + `hos.py`: per-segment speeds, the 65 mph cap and HOS rest, so ETAs read the right forecast hour. Mention the time-aware simplification bug the tests caught.
-- `domain/forecast.py`: wind is instantaneous and interpolated; rain and snow are preceding-hour totals, so we read the slot containing the ETA. Mention the snowfall unit trap.
-- `domain/ranking.py`: lexicographic by No Travel, Severe, High, average, then time, with quantisation so sampling noise doesn't outrank hours of driving.
+Click **Storm demo · simulated**. Say explicitly that these are saved OSRM roads with simulated weather. Select Route A, then **Worst point**. Read the arrival time, wind and load override. At 45–54 mph, more than 30,000 lb raises the risk to No Travel. Return with **Fit routes**. Compare the faster northern route with the recommended route. Use the exact numbers shown for your departure.
 
-**6:30–7:30 — Engineering**
-- `providers/routing.py`: three distinct routes using detour waypoints, with overlap and spike filters.
-- One batched, cached weather fetch; Django serves the built SPA from one container; CI runs tests and the build.
-- Run `pytest` to show the 104 passing tests.
+Change the load to 30,000 lb and click the storm demo again. At exactly 30,000 lb the extra wind rule no longer applies. Other weather factors can still make a checkpoint hazardous.
 
-**7:30–8:00 — Wrap-up**
-"Next steps would be suggesting the departure time with the least exposure, which the hourly data already supports, and adding state 511 road-closure feeds."
+## 3:00–4:15 · Show the map and forecast
+
+Press play. Switch between wind, rain, snow and load-adjusted risk. Pause, hover over a cell and drag to +48 h. The moving truck follows elapsed time, including breaks. The corridor uses the nearest hourly forecast. The road colours preserve the conditions at each checkpoint’s ETA. Show a checkpoint from the table, then return to the overview.
+
+## 4:15–5:15 · Explain the recommendation
+
+Show **Compare later departures**. Each row rechecks the same checkpoints at shifted ETAs. Open the ranking module. Routes containing No Travel are excluded. Among eligible routes, compare Severe miles, High miles, mile-weighted average risk, then elapsed time. If every option is blocked the app advises delaying departure and recommends none.
+
+## 5:15–6:20 · Trace one checkpoint
+
+Show the React request and Django analysis service. Explain the road speed profile, 65 mph cap and optional rest model. In the forecast module, show how wind is interpolated while rainfall and snowfall use the containing hour. A missing required reading prevents a recommendation. Explain how the browser batches public weather requests and Django checks them. An API key stays on the server when configured.
+
+## 6:20–7:00 · Verification and limits
+
+Show the backend tests for boundary values, unavailable observations and all routes blocked. Show the frontend tests that evaluate the actual map expressions. End with the live URL, limitations of public provider quotas and the distinction between a planning aid and truck navigation.

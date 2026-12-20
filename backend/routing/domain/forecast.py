@@ -45,7 +45,7 @@ class HourlySeries:
     def _get(arr: list, i: int) -> float | None:
         if 0 <= i < len(arr):
             v = arr[i]
-            return None if v is None else float(v)
+            return float(v) if v is not None and math.isfinite(v) and v >= 0 else None
         return None
 
     def at(self, t: datetime) -> dict | None:
@@ -57,28 +57,22 @@ class HourlySeries:
             return None
         f = x - i0
         w0, w1 = self._get(self.wind_mph, i0), self._get(self.wind_mph, i0 + 1)
-        if w0 is None or w1 is None:
-            wind = w0 if w1 is None else w1
-        else:
-            wind = w0 + (w1 - w0) * f
-        slot = i0 + 1  # the hour containing t
+        if w0 is None or (f and w1 is None):
+            return None
+        wind = w0 if not f else w0 + (w1 - w0) * f
+        slot = i0 + 1
+        rain = self._get(self.rain_in, slot)
+        snow = self._get(self.snow_in, slot)
+        if rain is None or snow is None:
+            return None
         return {
-            "wind_mph": _r(wind, 1),
-            "gust_mph": _r(self._get(self.gust_mph, slot), 1),
-            "rain_in_hr": _r(self._get(self.rain_in, slot), 3),
-            "snow_in_hr": _r(self._get(self.snow_in, slot), 3),
+            "wind_mph": round(wind, 9),
+            "gust_mph": self._get(self.gust_mph, slot),
+            "rain_in_hr": round(rain, 9),
+            "snow_in_hr": round(snow, 9),
             "forecast_hour_iso": (self.start + HOUR * slot).isoformat().replace("+00:00", "Z"),
         }
 
     def frame(self, offset_h: int) -> tuple[float, float, float] | None:
-        """(wind, rain, snow) for the hour beginning `offset_h` hours after `start`."""
-        if offset_h < 0 or offset_h + 1 >= len(self):
-            return None
-        w = self._get(self.wind_mph, offset_h)
-        r = self._get(self.rain_in, offset_h + 1)
-        s = self._get(self.snow_in, offset_h + 1)
-        return (w or 0.0, r or 0.0, s or 0.0)
-
-
-def _r(v: float | None, nd: int) -> float:
-    return 0.0 if v is None else round(max(0.0, v), nd)
+        wx = self.at(self.start + offset_h * HOUR)
+        return (wx["wind_mph"], wx["rain_in_hr"], wx["snow_in_hr"]) if wx else None

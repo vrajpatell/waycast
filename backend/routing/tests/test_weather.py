@@ -53,7 +53,8 @@ class TestParse:
         )
         s = parse_record(rec)
         assert s.snow_in == [1.0, 2.0]
-        assert s.rain_in == pytest.approx([0.15, 0.2])  # rain + showers
+        assert s.rain_in[0] == pytest.approx(0.15)
+        assert s.rain_in[1] is None
         assert s.start == utc(2026, 12, 3, 12)
 
     def test_metric_units_are_converted(self):
@@ -70,3 +71,46 @@ class TestParse:
         rec = record({"wind_speed_10m": "furlongs", "rain": "inch", "snowfall": "inch"}, {"wind_speed_10m": [1, 2], "rain": [0, 0], "snowfall": [0, 0]})
         with pytest.raises(UpstreamError):
             parse_record(rec)
+
+
+def test_precision_and_missing_gust():
+    s = series()
+    s.wind_mph[0] = 34.99
+    s.rain_in[1] = 1.0001
+    s.gust_mph = []
+    wx = s.at(s.start)
+    assert wx["wind_mph"] == 34.99 and wx["rain_in_hr"] > 1 and wx["gust_mph"] is None
+    s.wind_mph[1] = None
+    assert s.at(s.start + timedelta(minutes=1)) is None
+
+
+def test_provider_gap_cannot_shift_forecasts():
+    with pytest.raises(UpstreamError, match="nonconsecutive"):
+        parse_record({"hourly": {"time": ["2026-12-03T12:00", "2026-12-03T14:00"]}})
+
+
+def test_location_cache_reuses_points_when_interval_changes(monkeypatch):
+    from django.core.cache import cache
+
+    from routing.providers import weather
+
+    cache.clear()
+    calls = []
+
+    def reply(*args, params):
+        calls.append(params["latitude"])
+        return [
+            record(
+                {"wind_speed_10m": "mph", "rain": "inch", "showers": "inch", "snowfall": "inch"},
+                {"wind_speed_10m": [float(lat), 10], "rain": [0, 0], "showers": [0, 0], "snowfall": [0, 0]},
+            )
+            for lat in params["latitude"].split(",")
+        ]
+
+    monkeypatch.setattr(weather, "request_json", reply)
+    start = utc(2026, 12, 3, 12)
+    a, b, c = (40, -100), (41, -100), (42, -100)
+    weather.fetch_series([a, b], start, start + timedelta(hours=1), base_url="test")
+    rows = weather.fetch_series([b, c, a, b], start, start + timedelta(hours=1), base_url="test")
+    assert calls == ["40.00,41.00", "42.00"]
+    assert [row.wind_mph[0] for row in rows] == [41, 42, 40, 41]

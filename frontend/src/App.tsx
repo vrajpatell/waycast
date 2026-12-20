@@ -7,7 +7,7 @@ import { RouteList } from "./components/RouteList";
 import { CheckpointTable } from "./components/CheckpointTable";
 import { MapView } from "./components/MapView";
 import { ForecastScrubber } from "./components/ForecastScrubber";
-import { lb } from "./lib/format";
+import { lb, whenFull } from "./lib/format";
 
 export default function App() {
   const [analysis, setAnalysis] = useState<Analysis | null>(null);
@@ -25,11 +25,16 @@ export default function App() {
     const ctl = new AbortController();
     inflight.current = ctl;
     setLoading(true);
+    setAnalysis(null);
     setError(null);
     try {
       const result = await analyze(req, ctl.signal);
+      if (ctl.signal.aborted) return;
       setAnalysis(result);
-      setSelectedId(result.recommendation.route_id);
+      setSelectedId(result.routes[0].id);
+      setHeatVisible(true);
+      setMetric("risk");
+      if (window.innerWidth <= 900) window.scrollTo({ top: 0 });
       setHour(0);
       setFocus(null);
     } catch (e) {
@@ -42,6 +47,7 @@ export default function App() {
 
   const focusCheckpoint = useCallback((routeId: string, index: number) => {
     setSelectedId(routeId);
+    if (window.innerWidth <= 900) window.scrollTo({ top: 0 });
     setFocus({ routeId, index, nonce: Date.now() });
   }, []);
 
@@ -68,15 +74,34 @@ export default function App() {
 
         {analysis && (
           <div className="results" aria-busy={loading}>
+            <div className="trip-context">
+              <strong>{analysis.request.demo ? "Storm demo · simulated conditions" : "Forecast comparison"}</strong>
+              <div>{analysis.request.origin} → {analysis.request.destination}</div>
+              <div>Depart {whenFull(analysis.request.departure_iso)} · {lb(analysis.request.load_weight_lb)}</div>
+            </div>
             <Recommendation analysis={analysis} />
+            {analysis.departure_options.length > 0 && (
+              <details className="departures">
+                <summary>Compare later departures</summary>
+                <p>Same roads and driving times. Each row uses the forecast at every shifted ETA.</p>
+                {analysis.departure_options.map(option => (
+                  <div key={option.delay_hours}>
+                    <b>+{option.delay_hours} h</b>
+                    <span>{option.route_id ? `Route ${option.route_id}` : "Delay"}</span>
+                    <span>Worst · {option.summary.max_risk_label}</span>
+                  </div>
+                ))}
+              </details>
+            )}
             <h2 className="section-title">
               Routes, safest first <small>{lb(analysis.request.load_weight_lb)} load</small>
             </h2>
             <RouteList routes={analysis.routes} selectedId={selectedId} onSelect={setSelectedId} onFocusCheckpoint={focusCheckpoint} />
             {selected && <CheckpointTable route={selected} intervalMiles={analysis.request.interval_miles} onFocus={focusCheckpoint} />}
             <p className="fineprint">
-              Routing by {analysis.meta.routing_provider.startsWith("openrouteservice") ? "OpenRouteService (truck profile)" : "OSRM"}, truck speeds capped at{" "}
-              {analysis.meta.truck_speed_cap_mph} mph. Forecasts from Open-Meteo.
+              {analysis.request.demo
+                ? "Simulation only. Saved OSRM roads with fictional weather. Do not use for travel."
+                : `Calculated ${whenFull(analysis.generated_at)} with Open-Meteo and ${analysis.meta.routing_provider.startsWith("openrouteservice") ? "OpenRouteService (truck)" : "OSRM (car profile, no truck restrictions)"}. Speed cap ${analysis.meta.truck_speed_cap_mph} mph.`}
               {analysis.request.hos_enabled ? " Arrival times include required rest stops." : " Arrival times exclude rest stops."}
             </p>
           </div>
@@ -92,6 +117,7 @@ export default function App() {
           heatVisible={heatVisible}
           focus={focus}
           onSelect={setSelectedId}
+          onFocus={focusCheckpoint}
         />
         {!analysis && !loading && (
           <div className="stage-empty">

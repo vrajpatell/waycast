@@ -1,8 +1,12 @@
 # Waycast: weather-aware truck routing
 
+**[Open the hosted app](https://waycast.onrender.com/) · [Walkthrough guide](docs/WALKTHROUGH.md)**
+
+Use **Compare routes** for live data. **Storm demo · simulated** runs a reproducible Denver–Salt Lake City example with saved OSRM routes and hypothetical weather. It respects the selected load, spacing and rest setting. The public service may take a moment to wake up.
+
 Waycast helps a truck driver choose the safest route for the weather ahead. Enter an origin, a destination, a departure time and the load weight. Waycast then:
 
-1. finds **three distinct routes** using a routing API,
+1. seeks **three distinct routes** using a routing API,
 2. places **checkpoints every 10, 25 or 50 miles** and works out when the truck reaches each one, using real per-segment road speeds, a truck speed cap and mandatory Hours-of-Service rest stops,
 3. reads the **forecast for that place at that hour** (wind, rain, snow),
 4. classifies each checkpoint with the brief's **risk table and load-weight rules**,
@@ -51,7 +55,7 @@ npm install
 npm run dev            # http://localhost:5173  (proxies /api to :8000)
 ```
 
-Click **Compare routes**, or one of the sample trips under the button.
+Click **Compare routes**, or use a sample trip. When the routing API provides fewer than three suitable options after detours, Waycast reports the shortfall and compares only those returned.
 
 Run everything in one container, the way it is deployed:
 
@@ -75,15 +79,19 @@ POST /api/analyze/
   ├─ build_timeline() per route .............. per-segment durations, 65 mph truck cap,
   │                                            time-aware geometry simplification
   ├─ sample_checkpoints() .................... every 10/25/50 mi, ETA = departure + drive + HOS rest
-  ├─ build_corridor_grid() ................... regular grid within 30 mi of any route (≤ 260 cells)
+  ├─ build_corridor_grid() ................... regular grid within 30 mi of any route (≤ 100 cells in Docker)
   ├─ weather.fetch_series() .................. ONE batched Open-Meteo call set for checkpoints + grid,
   │                                            only the hours needed, units verified, cached 20 min
   ├─ assess() at each checkpoint's ETA ....... risk table + load rules
   ├─ summarize() + rank_routes() ............. mile-weighted totals, lexicographic ranking, explanation
-  └─ heatmap ................................. 49 hourly frames (departure hour + 0…48 h) × grid cells
+  └─ heatmap ................................. 49 hourly frames (exact departure + 0…48 h) × grid cells
 ```
 
-A typical cross-state request (3 routes × ~400 mi, 25-mile checkpoints, ~240 grid cells) makes 1 routing call (plus up to 8 parallel detour calls when needed), 2 geocoding calls and about 4 parallel weather calls. Identical requests are served from cache for 10 minutes.
+For the Denver–Salt Lake City example, the truck router tries intermediate road points on I-80, I-70 and US-40 among its eight candidate detours. Each route is calculated live by the truck API and must pass the same overlap, distance and loop checks. No storm simulation data enters the live comparison.
+
+The diagram shows the server API. The hosted UI requests a plan with `browser_weather: true` and loads public Open-Meteo forecasts directly from the browser. This shares rounded weather locations and timestamps with the provider. Django then validates the returned records and computes the scores. Each tab retains forecasts for ten minutes. Changing the load can reuse these points. There are no weather requests during playback. With a custom weather endpoint or paid key, the entire fetch stays server-side and credentials stay private.
+
+A typical cross-state request (3 routes × ~400 mi, 25-mile checkpoints, ~90 grid cells) makes 1 routing call (plus up to 8 parallel detour calls when needed), 2 geocoding calls and about 2 parallel weather calls. Identical server-only requests are served from cache for 10 minutes.
 
 ---
 
@@ -125,9 +133,9 @@ Routes are sorted lexicographically by:
 
 "Miles" at a tier come from each checkpoint's `segment_miles`, the road between the midpoints to its neighbours. These spans add up to exactly the route length, so a 25-mile checkpoint at Severe contributes 25 Severe miles.
 
-To stop sampling noise from overruling hours of driving, miles are compared to the nearest mile and average risk to the nearest 0.05. Ties fall through to the next criterion.
+A route with any No Travel exposure is ineligible for recommendation. If all routes are blocked, the API returns `route_id: null` and all `recommended` flags are false. The UI still lets you inspect the ranked routes. Sub-mile exposure and small differences in weighted risk count before time breaks a tie.
 
-The response explains the choice against each alternative and names the deciding criterion and the time trade-off, for example *"Route B has 30 fewer Severe miles than Route A, at the cost of 1 h 30 min more travel time."* If every route has No Travel miles, the recommendation becomes **Delay departure**, and the scrubber lets the driver see when conditions clear.
+The response explains the choice against each alternative and names the deciding criterion and the time trade-off, for example *"Route B has 30 fewer Severe miles than Route A, at the cost of 1 h 30 min more travel time."* If every route has No Travel miles, the recommendation becomes **Delay departure**, and the scrubber shows how conditions change. **Compare later departures** re-scores each checkpoint for delays of 3, 6, 12 and 24 hours using the same roads and drive times. Only delays with complete data for every route within the allowed departure window are shown.
 
 ---
 
@@ -159,17 +167,20 @@ An hourly total is the rate in inches per hour, which is the unit the risk table
 
 Only the hours needed are requested (`start_hour`/`end_hour`): from the departure hour to whichever is later, the last checkpoint ETA or the end of the 48-hour heatmap. Points are snapped to about 0.7 mi and de-duplicated across routes before fetching.
 
+An incomplete wind, rain, shower or snow observation at a checkpoint stops the comparison. A missing gust is optional. Missing corridor cells appear grey and have null values in the API.
+
 Departures are accepted from a few hours ago up to 7 days ahead, so the whole trip and the 48-hour heatmap stay inside Open-Meteo's 16-day forecast.
 
 ---
 
 ## Map and heatmap
 
-- **All three routes** are drawn. The selected one is coloured by risk, segment by segment; the others are grey and clickable. Route letters sit on interstate-style shields; the recommended one is blue.
+- **Map summaries** show each route’s distance, duration and worst tier, plus the selected arrival time. **Worst point** opens the highest-risk checkpoint. **Fit routes** restores the overview.
+- **All returned routes** are drawn. The selected one is coloured by risk, segment by segment; the others are grey and clickable. Route letters sit on interstate-style shields; the recommended one is blue.
 - **Checkpoints** are risk-coloured dots on every route. Clicking one, or a row in the table, opens a popup with the ETA, time since departure, wind and gusts, rain, snow, the risk tier, which factor caused it, and any load-rule escalation.
 - **Route cards** show distance, total trip time (driving and rest in the tooltip), arrival time, the worst tier, No Travel/Severe/High miles, average risk, and a risk ribbon by distance.
 - **Heatmap.** MapLibre's built-in heatmap layer shows point *density*, not values, so a busy area would look riskier simply because more points are packed there. Waycast instead puts forecasts on a **regular grid** along the corridor and draws each cell as a blurred disc sized to the cell in metres. The colour at any spot is that cell's actual value, and it stays continuous at every zoom level. Layers: **Risk** (includes the load rules), **Wind**, **Rain**, **Snow**. Every colour stop sits on a threshold from the risk table, so a colour means the same tier on every layer. Hovering a cell shows its values.
-- **0–48 h slider.** All 49 hourly frames for every metric arrive in the first response and are stored as feature properties. Moving the slider swaps one paint expression, with no network calls and no new data. Between whole hours the expression blends the two neighbouring frames, so playback moves continuously rather than jumping hour to hour. Playback runs on `requestAnimationFrame`.
+- **0–48 h slider.** All 49 hourly frames for every metric arrive in the first response and are stored as feature properties. Moving the slider swaps one paint expression, with no network calls and no new data. Playback uses `requestAnimationFrame` for continuous truck motion. The corridor shows the nearest hourly snapshot, labeled separately from the truck time. Road colours always represent checkpoint ETAs. The API supplies strict and inclusive colour boundaries.
 - **Truck marker and route timeline.** The slider moves a truck along the selected route. It stops during breaks, and the panel shows where the truck is and what it's doing. Under the slider, the selected route's risk is drawn on the same time axis, with rest stops hatched and arrival marked, so you can see whether the truck reaches a storm before or after it passes.
 - Map layers are created once. Selecting a route or moving the slider only updates data or paint properties, so nothing is torn down or rebuilt.
 
@@ -186,11 +197,14 @@ Departures are accepted from a few hours ago up to 7 days ahead, so the whole tr
   "departure": "2026-12-03T14:00:00Z",
   "load_weight_lb": 42000,
   "interval_miles": 25,
-  "hos_enabled": true
+  "hos_enabled": true,
+  "demo": false
 }
 ```
 
 `origin`/`destination` accept a place name or `"lat, lon"`. `interval_miles` ∈ {10, 25, 50}. `load_weight_lb` 0–120,000.
+
+The default API mode fetches weather server-side and may return 503 if the provider throttles the server. For the browser flow, set `browser_weather: true`. A `forecast_queries` response contains parameters for the public forecast endpoint. Send the same request with `records` containing the concatenated location responses in order. The server verifies location proximity, units, UTC timestamps, count and coverage. These records are client-supplied and cannot be authenticated as provider-issued. Scores calculated from them never enter shared caches. Use the server-only path with a dedicated quota for trusted integrations.
 
 Response (abridged):
 
@@ -262,8 +276,8 @@ Dockerfile, render.yaml   single-service deploy (Django serves the built SPA)
 ## Testing
 
 ```bash
-cd backend && pytest          # 104 tests
-cd frontend && npm test       # geometry and truck-position tests
+cd backend && pytest          # domain, providers and API
+cd frontend && npm test       # geometry, truck position and map expressions
 cd frontend && npm run build  # strict TypeScript + production build
 ```
 
@@ -289,12 +303,13 @@ See [`backend/.env.example`](backend/.env.example). The important variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ORS_API_KEY` | – | Use OpenRouteService `driving-hgv` instead of OSRM |
+| `ORS_API_KEY` | – | Use OpenRouteService `driving-hgv` and HeiGIT Pelias for city lookup |
+| `ORS_BASE_URL` | `https://api.heigit.org/openrouteservice` | Directions endpoint. A custom routing or geocoding URL keeps Nominatim for place lookup. |
 | `OSRM_BASE_URL` | public demo server | Point at your own OSRM |
 | `TRUCK_SPEED_CAP_MPH` | 65 | Upper bound on segment speeds |
 | `GEOCODER_COUNTRY_CODES` | `us,ca` | Keeps "Portland" in North America |
 | `OPEN_METEO_API_KEY` | – | Commercial endpoint, higher limits |
-| `HEATMAP_MAX_CELLS` / `HEATMAP_BUFFER_MILES` | 260 / 30 | Heatmap resolution and corridor width |
+| `HEATMAP_MAX_CELLS` / `HEATMAP_BUFFER_MILES` | 260 (100 in Docker) / 30 | Heatmap resolution and corridor width |
 | `ANALYSIS_CACHE_SECONDS` | 600 | Cache for identical requests |
 | `API_RATE_LIMIT` | 30/min | Per-IP throttle |
 | `REDIS_URL` | – | Shared cache for multiple workers |
@@ -308,4 +323,5 @@ See [`backend/.env.example`](backend/.env.example). The important variables:
 - **Sustained wind** is used for risk, as in the brief's table; gusts are shown for context. Switching to gusts would be a one-line change in `services/analysis.py`.
 - **HOS model** assumes a fresh driver at departure and ignores the 14-hour window and 60/70-hour limits, which an 11-hour shift with one break never reaches.
 - **Forecast resolution.** Open-Meteo's best-match model is about 3 km (HRRR) near-term in the US and coarser later; checkpoints are snapped to about 0.7 mi.
-- Next: suggest the departure time with the least exposure (the hourly data for it is already fetched), road-closure feeds (state 511), elevation and grade, and saved trips.
+- **Map attribution.** Map tiles and underlying OSRM road data © [OpenStreetMap contributors](https://www.openstreetmap.org/copyright). The [demo profiles](backend/routing/services/denver_slc.json) contain simplified route geometry, cumulative miles and capped driving seconds from a December 14, 2026 OSRM comparison. The simulated storm is generated separately for illustration. Live weather comes from [Open-Meteo](https://open-meteo.com/).
+- **Scope.** Check road restrictions, closures and official alerts before driving. This weather comparison cannot certify a safe trip.

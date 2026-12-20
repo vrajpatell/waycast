@@ -1,8 +1,8 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import type { Analysis, HeatMetric, Route } from "../types";
-import { LEGEND_STOPS, METRICS, RISK_COLOR, RISK_LABEL } from "../lib/risk";
+import type { Analysis, HeatMetric, Route, Rules } from "../types";
+import { bandsFor, METRICS, RISK_COLOR, RISK_LABEL } from "../lib/risk";
 import { truckAt } from "../lib/geo";
-import { clock, when } from "../lib/format";
+import { when } from "../lib/format";
 
 interface Props {
   analysis: Analysis;
@@ -34,7 +34,11 @@ export function ForecastScrubber({ analysis, route, hour, metric, heatVisible, o
     let raf = 0;
     let last = performance.now();
     const tick = (now: number) => {
-      const next = hourRef.current + ((now - last) / 1000) * HOURS_PER_SECOND;
+      if (now - last < 1000 / 30) {
+        raf = requestAnimationFrame(tick);
+        return;
+      }
+      const next = hourRef.current + (Math.min(100, now - last) / 1000) * HOURS_PER_SECOND;
       last = now;
       if (next >= frames) {
         onHour(frames);
@@ -112,7 +116,7 @@ export function ForecastScrubber({ analysis, route, hour, metric, heatVisible, o
           <strong>{when(now)}</strong>
           <span>{relative(now - Date.parse(analysis.request.departure_iso))}</span>
         </div>
-        <div className="scrub-status" aria-live="polite">{status}</div>
+        <div className="scrub-status" >{status}</div>
         <div className="layer-pick" role="radiogroup" aria-label="Heatmap layer">
           {METRICS.map((m) => (
             <button key={m.id} type="button" role="radio" aria-checked={metric === m.id} className={metric === m.id ? "on" : ""} onClick={() => { onMetric(m.id); onHeatVisible(true); }}>
@@ -153,13 +157,18 @@ export function ForecastScrubber({ analysis, route, hour, metric, heatVisible, o
         <div className="scrub-ticks" aria-hidden="true">
           {ticks.map((t) => (
             <span key={t} style={{ left: `${(t / frames) * 100}%` }}>
-              {t === 0 ? when(start) : t % 24 === 0 ? when(start + t * 3600_000) : clock(start + t * 3600_000)}
+              {t === 0 ? "Depart" : `+${t} h`}
             </span>
           ))}
         </div>
       </div>
 
-      <Legend metric={metric} />
+      <Legend metric={heatVisible ? metric : "risk"} rules={analysis.rules} />
+      <div className="forecast-note">
+        {heatVisible ? `Corridor forecast · ${when(start + Math.round(hour) * 3600_000)}` : "Corridor layer hidden"}
+        {heatVisible && analysis.heatmap.risk.some(row => row[Math.round(hour)] == null) && " · Grey means unavailable"}
+        {" · Road colours show risk at each ETA"}
+      </div>
     </section>
   );
 }
@@ -173,7 +182,7 @@ function relative(ms: number): string {
   return mins < 0 ? `${text} before departure` : `${text} after departure`;
 }
 
-function Legend({ metric }: { metric: HeatMetric }) {
+function Legend({ metric, rules }: { metric: HeatMetric; rules: Rules }) {
   if (metric === "risk") {
     return (
       <div className="legend">
@@ -188,17 +197,17 @@ function Legend({ metric }: { metric: HeatMetric }) {
     );
   }
   const unit = METRICS.find((m) => m.id === metric)!.unit;
-  const stops = LEGEND_STOPS[metric].slice(2);
+  const stops = bandsFor(metric, rules);
   return (
     <div className="legend">
       <span>
         <i style={{ background: RISK_COLOR[1] }} />
-        below {stops[0][0]}
+        below {stops[0].threshold}
       </span>
-      {stops.map(([v, c], i) => (
+      {stops.map(({threshold: v, level, strict}) => (
         <span key={v}>
-          <i style={{ background: c }} />
-          {i === stops.length - 1 ? (metric === "wind" ? `${v}+` : `over ${v}`) : `${v}+`}
+          <i style={{ background: RISK_COLOR[level] }} />
+          {strict ? `over ${v}` : `${v}+`}
         </span>
       ))}
       <em>{unit}</em>

@@ -6,7 +6,7 @@ This document records the choices behind Waycast and the alternatives that were 
 
 1. **Correctness first.** Every number shown traces back to a pure, tested function.
 2. **Pure core, thin edges.** `routing/domain/` has no I/O and no Django. `routing/providers/` turns external APIs into domain types. `services/analysis.py` is the only module that knows the whole pipeline.
-3. **One round trip.** The browser makes one request per analysis. Everything needed to scrub the 48-hour forecast is in that response.
+3. **Local playback.** The final comparison includes the full 48-hour forecast. Scrubbing needs no additional requests.
 4. **Fail loudly and specifically.** Upstream errors name the service. User errors say what to change.
 
 ## Backend
@@ -14,6 +14,8 @@ This document records the choices behind Waycast and the alternatives that were 
 ### Request flow
 
 `AnalyzeView` validates the input (DRF serializer), checks the request cache, and calls `analyze_trip()`. Domain errors map to 422, upstream failures to 502/503, and anything else to a 500 with a log entry.
+
+For the public UI, Django returns a forecast plan. The browser queries the public Open-Meteo API in batches, then posts the same trip and the ordered records for validation and scoring. This keeps each visitor’s forecast usage separate on shared hosting. Raw records and results from this path never populate server weather or analysis caches. The browser retains up to 1,000 locations in memory for ten minutes. With a private key or custom endpoint, Django fetches forecasts itself. The storm demo is an explicit third path that never calls the weather service.
 
 ### Three routes
 
@@ -25,7 +27,7 @@ Routing engines return between 0 and 2 alternatives, and fewer still on sparse c
 
 *Spike detection* (`has_spike`) catches the classic waypoint artefact: a via-point snapped onto a dead-end road, so the route drives in and back out. It looks for any point that comes back within 0.35 mi of a point it passed at least 4 miles earlier, using a spatial hash, so the check is O(n).
 
-*Overlap* is the share of the candidate's sample points lying within 1.2 mi of an accepted route. Comparing distance and duration alone, as many implementations do, accepts two routes that differ by one interchange.
+*Overlap* is the share of the candidate's sample points lying within up to 1.2 mi of an accepted route. Comparing distance and duration alone, as many implementations do, accepts two routes that differ by one interchange.
 
 If only one or two distinct routes exist (an island, a single mountain pass), the API returns what exists and the UI says so, rather than inventing a fake alternative.
 
@@ -46,7 +48,7 @@ Geometry is simplified with Ramer–Douglas–Peucker extended with a second err
 ### Weather
 
 * One fetch window covers both the checkpoints and the heatmap, so points shared by both are requested once.
-* Chunks of 100 coordinates, 3 in parallel, each cached for 20 minutes under a hash of its points and hours.
+* Chunks of 100 coordinates, up to 3 in parallel on the server, sequential in the browser, with each location cached separately for 20 minutes. Changing the interval can reuse shared locations.
 * `parse_record` refuses units it doesn't recognise, instead of guessing.
 * `HourlySeries.at()` handles the instantaneous-vs-accumulated distinction (see the README).
 
@@ -59,7 +61,8 @@ The heatmap needs values on a regular grid so every drawn cell covers the same a
 | What | Key | TTL |
 |---|---|---|
 | Geocode | normalised query + country filter | 24 h |
-| Weather chunk | points + hour window | 20 min |
+| Three road profiles | endpoints + provider + speed cap | 20 min |
+| Weather location | provider + rounded coordinate + hour window | 20 min |
 | Whole analysis | normalised request | 10 min |
 
 The default cache is in-process (LocMem). Set `REDIS_URL` to share it across Gunicorn workers or instances.
@@ -68,7 +71,7 @@ The default cache is in-process (LocMem). Set `REDIS_URL` to share it across Gun
 
 ### State
 
-`App` holds the analysis, the selected route, the forecast hour (a float), the heatmap metric and visibility, and the checkpoint being focused. There is no state library because the state is small and lives in one place. `RouteList` and `CheckpointTable` are memoised, so playback, which updates `hour` up to 60 times a second, doesn't re-render them.
+`App` holds the analysis, the selected route, the forecast hour (a float), the heatmap metric and visibility, and the checkpoint being focused. There is no state library because the state is small and lives in one place. `RouteList` and `CheckpointTable` are memoised, so playback, which updates `hour` up to 30 times a second, doesn't re-render them.
 
 ### MapView
 
@@ -79,7 +82,7 @@ The map is imperative and is driven by effects, each with a narrow job:
 | create | mount | map, sources, layers, event handlers (once) |
 | data | new analysis | `setData`, markers, `fitBounds`, heat disc radius |
 | selection | route selected | risk segments, rest stops, checkpoint emphasis, filters |
-| time | hour/metric/visibility | two `setPaintProperty` calls + truck marker |
+| time | hour/metric/visibility | two paint updates on each new forecast frame, independent truck movement |
 | focus | table row clicked | `easeTo` + popup |
 
 Handlers read current props through a ref, so they are never re-registered. Re-registering on every update is a common leak in MapLibre + React code.
@@ -88,7 +91,11 @@ Handlers read current props through a ref, so they are never re-registered. Re-r
 
 MapLibre's `heatmap` layer encodes **kernel density**: two adjacent Moderate cells render "hotter" than one Severe cell, and the result depends on how densely points are packed. That is wrong for values. Waycast uses a `circle` layer with `circle-blur: 1`. Each disc's radius is set in metres via an exponential-base-2 zoom interpolation, so neighbouring discs overlap into a continuous field at any zoom, and each one's colour is that cell's exact value.
 
-Each feature carries `risk0..risk48`, `wind0..48`, `rain0..48` and `snow0..48`. The paint expression for hour 10.4 is `get(risk10)*0.6 + get(risk11)*0.4`, passed through a `step` (risk) or `interpolate` (raw metrics) whose stops are the risk-table thresholds. Changing the hour is one paint update, evaluated on the GPU.
+Each feature carries `risk0..risk48`, `wind0..48`, `rain0..48` and `snow0..48`. The corridor uses the nearest labeled frame. The raw layers read thresholds and strict comparisons from the API. Missing grid values are encoded as -1 for the map and painted grey. Road colours remain anchored to checkpoint ETAs, independently of the current corridor snapshot.
+
+### Departure comparison
+
+Later departures use the original checkpoints and elapsed times. Each delay is evaluated against the same cached location series, preserving route order until forecasts are assigned. A missing observation removes that delay from the comparison. A missing observation on the requested trip stops the analysis. No Travel routes remain inspectable but cannot be recommended.
 
 ### Truck position
 
