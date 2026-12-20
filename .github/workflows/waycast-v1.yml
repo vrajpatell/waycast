@@ -1,0 +1,37 @@
+name: Publish Waycast v1.0.0
+on:
+  push:
+    branches: [release/waycast-v1.0.0]
+    paths: [.github/workflows/waycast-v1.yml]
+
+permissions:
+  contents: write
+
+jobs:
+  release:
+    if: github.repository == 'vrajpatell/waycast'
+    runs-on: ubuntu-latest
+    steps:
+      - name: Create the release from the tested main commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+        run: |
+          gh release create v1.0.0 \
+            --target bf255251827fa8457dbb4f96307a901b36c08beb \
+            --title 'Waycast v1.0.0 — Weather-aware truck routing' \
+            --notes-file - <<'NOTES'
+          [Open Waycast](https://waycast.onrender.com/) · [View the walkthrough](https://github.com/vrajpatell/waycast/blob/v1.0.0/docs/WALKTHROUGH.md)
+          
+          Waycast compares up to three truck routes using the weather forecast for when the truck will reach each checkpoint. It shows where the routes differ in exposure to wind, rain and snow and explains the recommendation.
+          
+          ### Try the first release
+          
+          1. Enter a trip, departure time and load weight, or select **Storm demo** to explore a simulated Denver to Salt Lake City trip.
+          2. Choose checkpoints every 10, 25 or 50 miles. Include rest stops to see how they affect arrival times and weather exposure.
+          3. Select a route and move the 48-hour timeline to explore forecast conditions. Click a checkpoint for its arrival time and risk factors.
+          
+          The interactive map uses OpenFreeMap and falls back to a bundled regional map if detailed tiles are unavailable. Live routes and weather depend on external services.
+          
+          Check current road closures, truck restrictions and official alerts before driving.
+          NOTES
