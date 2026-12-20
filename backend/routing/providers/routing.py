@@ -107,6 +107,10 @@ def ors_routes(base_url: str, api_key: str, points: Sequence[LatLon], alternativ
         "instructions": True,
         "units": "m",
     }
+    # HeiGIT limits alternatives to 100 km. A longer straight-line distance
+    # already rules that out. Still request ordinary directions and via routes.
+    if base_url.rstrip("/") == "https://api.heigit.org/openrouteservice" and haversine_mi(*points[0], *points[-1]) * 1.609344 > 100:
+        alternatives = False
     if alternatives:
         body["alternative_routes"] = {"target_count": 3, "share_factor": 0.6, "weight_factor": 1.6}
     url = f"{base_url.rstrip('/')}/v2/directions/driving-hgv/geojson"
@@ -220,6 +224,11 @@ def three_routes(
     from_detours = 0
     if len(accepted) < 3:
         wps = detour_waypoints(origin, dest)
+        if base.provider == "openrouteservice-hgv":
+            # Probe the centre of long corridors too. Large lateral offsets
+            # often land far from an HGV-accessible road in mountain regions.
+            mid = tuple((a + b) / 2 for a, b in zip(origin, dest))
+            wps[2:4] = [mid, offset_point(*mid, bearing_rad(*origin, *dest) + math.pi / 2, 0.05 * haversine_mi(*origin, *dest))]
 
         def via(wp: LatLon) -> ProviderRoute | None:
             try:

@@ -301,7 +301,8 @@ See [`backend/.env.example`](backend/.env.example). The important variables:
 
 | Variable | Default | Purpose |
 |---|---|---|
-| `ORS_API_KEY` | – | Use OpenRouteService `driving-hgv` instead of OSRM |
+| `ORS_API_KEY` | – | Use OpenRouteService `driving-hgv` and HeiGIT Pelias for city lookup |
+| `ORS_BASE_URL` | `https://api.heigit.org/openrouteservice` | Directions endpoint. A custom routing or geocoding URL keeps Nominatim for place lookup. |
 | `OSRM_BASE_URL` | public demo server | Point at your own OSRM |
 | `TRUCK_SPEED_CAP_MPH` | 65 | Upper bound on segment speeds |
 | `GEOCODER_COUNTRY_CODES` | `us,ca` | Keeps "Portland" in North America |

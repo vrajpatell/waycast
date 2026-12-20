@@ -117,7 +117,7 @@ LOGGING = {
 # ---------------------------------------------------------------------------- Waycast
 WAYCAST = {
     "osrm_base_url": os.getenv("OSRM_BASE_URL", "https://router.project-osrm.org"),
-    "ors_base_url": os.getenv("ORS_BASE_URL", "https://api.openrouteservice.org"),
+    "ors_base_url": os.getenv("ORS_BASE_URL", "https://api.heigit.org/openrouteservice"),
     "ors_api_key": os.getenv("ORS_API_KEY", "").strip(),
     "nominatim_url": os.getenv("NOMINATIM_URL", "https://nominatim.openstreetmap.org/search"),
     "geocoder_countries": os.getenv("GEOCODER_COUNTRY_CODES", "us,ca"),

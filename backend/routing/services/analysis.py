@@ -34,7 +34,7 @@ class AnalysisError(ValueError):
 @dataclass(frozen=True)
 class Config:
     osrm_base_url: str = "https://router.project-osrm.org"
-    ors_base_url: str = "https://api.openrouteservice.org"
+    ors_base_url: str = "https://api.heigit.org/openrouteservice"
     ors_api_key: str = ""
     nominatim_url: str = "https://nominatim.openstreetmap.org/search"
     geocoder_countries: str = "us,ca"
@@ -101,9 +101,15 @@ def analyze_trip(
         lap("snapshot_ms")
     else:
         # 1. Geocode. Sequential on purpose: Nominatim's usage policy allows one request per second.
+        hosted_ors = cfg.ors_base_url.rstrip("/") == Config.ors_base_url and cfg.nominatim_url == Config.nominatim_url
+        geo_options = {
+            "base_url": cfg.nominatim_url,
+            "country_codes": cfg.geocoder_countries,
+            "pelias_key": cfg.ors_api_key if hosted_ors else "",
+        }
         try:
-            o = geocoding.geocode(origin, base_url=cfg.nominatim_url, country_codes=cfg.geocoder_countries)
-            d = geocoding.geocode(destination, base_url=cfg.nominatim_url, country_codes=cfg.geocoder_countries)
+            o = geocoding.geocode(origin, **geo_options)
+            d = geocoding.geocode(destination, **geo_options)
         except geocoding.GeocodingError as exc:
             raise AnalysisError(str(exc)) from exc
         if haversine_mi(o.lat, o.lon, d.lat, d.lon) < 1.0:
