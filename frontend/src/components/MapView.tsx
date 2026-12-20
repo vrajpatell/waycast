@@ -1,6 +1,7 @@
-import { memo, useEffect, useMemo, useRef } from "react";
+import { memo, useEffect, useMemo, useRef, useState } from "react";
 import maplibregl, { type GeoJSONSource, type Map as MLMap } from "maplibre-gl";
 import "maplibre-gl/dist/maplibre-gl.css";
+import { baseStyle, mapRequest, watchBasemap } from "../lib/basemap";
 import type { Analysis, Checkpoint, HeatMetric, Route } from "../types";
 import { RISK_COLOR, RISK_LABEL, describeDrivers, heatColor, heatOpacity } from "../lib/risk";
 import { cumulative, riskSegments, truckAt } from "../lib/geo";
@@ -16,21 +17,6 @@ interface Props {
   onSelect: (id: string) => void;
   onFocus: (id: string, index: number) => void;
 }
-
-const STYLE: maplibregl.StyleSpecification = {
-  version: 8,
-  sources: {
-    base: {
-      type: "raster",
-      tiles: [import.meta.env.VITE_TILE_URL || "https://tile.openstreetmap.org/{z}/{x}/{y}.png"],
-      tileSize: 256,
-      attribution: '© <a href="https://www.openstreetmap.org/copyright">OpenStreetMap contributors</a>',
-    },
-  },
-  layers: [
-    { id: "base", type: "raster", source: "base", paint: { "raster-saturation": -0.55, "raster-contrast": -0.05 } },
-  ],
-};
 
 const EMPTY: GeoJSON.FeatureCollection = { type: "FeatureCollection", features: [] };
 const prefersReducedMotion = () => window.matchMedia?.("(prefers-reduced-motion: reduce)").matches ?? false;
@@ -84,6 +70,7 @@ function truckEl(): HTMLElement {
 }
 
 function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, onSelect, onFocus }: Props) {
+  const [regional, setRegional] = useState(false);
   const box = useRef<HTMLDivElement>(null);
   const mapRef = useRef<MLMap | null>(null);
   const ready = useRef(false);
@@ -128,15 +115,17 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
     if (!box.current) return;
     const map = new maplibregl.Map({
       container: box.current,
-      style: STYLE,
+      style: baseStyle(import.meta.env.VITE_TILE_URL),
+      transformRequest: mapRequest,
       center: [-98.6, 39.8],
-      zoom: 3.6,
+      zoom: Math.max(2, Math.min(3.6, Math.log2(box.current.clientWidth / 94))),
       minZoom: 2,
       maxZoom: 14,
       attributionControl: { compact: false },
       dragRotate: false,
       pitchWithRotate: false,
     });
+    watchBasemap(map, () => setRegional(true));
     map.touchZoomRotate.disableRotation();
     map.addControl(new maplibregl.NavigationControl({ showCompass: false }), "top-right");
     map.addControl(new maplibregl.ScaleControl({ unit: "imperial" }), "bottom-right");
@@ -415,6 +404,7 @@ function MapViewImpl({ analysis, selectedId, hour, metric, heatVisible, focus, o
   return (
     <div className="map-wrap">
       <div ref={box} className="map" role="region" aria-label="Route map" />
+      {regional && <span className="regional-note" role="status">Regional map · street detail unavailable</span>}
       {analysis && selected && (
         <section className="map-summary" aria-label="Map route summaries">
           <div className="map-actions">
