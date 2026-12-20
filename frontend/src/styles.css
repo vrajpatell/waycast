@@ -395,7 +395,7 @@ small { font-size: 0.8em; font-weight: 400; color: var(--ink-3); }
   .map-summary { left: 6px; top: 8px; width: calc(100% - 52px); }
   .stage { min-height: 600px; height: 78svh; }
   .stage:has(.stage-empty) { min-height: 200px; height: 28svh; }
-  .stage-empty { top: 50%; width: 70%; }
+  .stage-empty { display: none; }
   .map-actions button { font-size: 11px; }
   .layer-pick button { padding-inline: 6px; }
   .panel { padding: 16px 12px; }
@@ -404,4 +404,18 @@ small { font-size: 0.8em; font-weight: 400; color: var(--ink-3); }
   .forecast-note { font-size: 11px; }
   .field input { padding-inline: 6px; }
   .scrub-ticks span:nth-child(2n+1) { display: inline; }
+}
+
+.map-wrap:not(:has(.map-summary)) .maplibregl-ctrl-bottom-right { bottom: 0; }
+.regional-note {
+  position: absolute; left: 8px; bottom: 212px; pointer-events: none;
+  background: #fffffff0; color: var(--ink-2); border-radius: 4px;
+  font-size: 12px; padding: 4px 8px 2px;
+}
+.map-wrap:not(:has(.map-summary)) .regional-note { top: 8px; bottom: auto; }
+@media (max-width: 900px) {
+  .map-wrap .maplibregl-ctrl-attrib { font-size: 10px; line-height: 15px; }
+  .map-wrap .maplibregl-ctrl-scale { display: none; }
+  .map-wrap .maplibregl-ctrl-bottom-right { bottom: 234px; }
+  .regional-note { bottom: 234px; font-size: 11px; }
 }
