@@ -87,6 +87,8 @@ POST /api/analyze/
   └─ heatmap ................................. 49 hourly frames (exact departure + 0…48 h) × grid cells
 ```
 
+For the Denver–Salt Lake City example, the truck router tries intermediate road points on I-80, I-70 and US-40 among its eight candidate detours. Each route is calculated live by the truck API and must pass the same overlap, distance and loop checks. No storm simulation data enters the live comparison.
+
 The diagram shows the server API. The hosted UI requests a plan with `browser_weather: true` and loads public Open-Meteo forecasts directly from the browser. This shares rounded weather locations and timestamps with the provider. Django then validates the returned records and computes the scores. Each tab retains forecasts for ten minutes. Changing the load can reuse these points. There are no weather requests during playback. With a custom weather endpoint or paid key, the entire fetch stays server-side and credentials stay private.
 
 A typical cross-state request (3 routes × ~400 mi, 25-mile checkpoints, ~90 grid cells) makes 1 routing call (plus up to 8 parallel detour calls when needed), 2 geocoding calls and about 2 parallel weather calls. Identical server-only requests are served from cache for 10 minutes.

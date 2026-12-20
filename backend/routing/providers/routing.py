@@ -111,6 +111,9 @@ def ors_routes(base_url: str, api_key: str, points: Sequence[LatLon], alternativ
     # already rules that out. Still request ordinary directions and via routes.
     if base_url.rstrip("/") == "https://api.heigit.org/openrouteservice" and haversine_mi(*points[0], *points[-1]) * 1.609344 > 100:
         alternatives = False
+    if len(points) > 2:
+        # Only generated intermediate points may move to a more distant road.
+        body["radiuses"] = [350, *([2000] * (len(points) - 2)), 350]
     if alternatives:
         body["alternative_routes"] = {"target_count": 3, "share_factor": 0.6, "weight_factor": 1.6}
     url = f"{base_url.rstrip('/')}/v2/directions/driving-hgv/geojson"
@@ -142,6 +145,21 @@ def detour_waypoints(origin: LatLon, dest: LatLon) -> list[LatLon]:
         for side in (1, -1):
             out.append(offset_point(mlat, mlon, brg + side * math.pi / 2, dist))
     return out
+
+
+def truck_waypoints(origin: LatLon, dest: LatLon) -> list[LatLon]:
+    """Start the example corridor on known roads, never substitute saved geometry for live HGV routes."""
+    points = detour_waypoints(origin, dest)
+    denver, salt_lake = (39.7392, -104.9903), (40.7608, -111.891)
+    if any(haversine_mi(*a, *denver) < 20 and haversine_mi(*b, *salt_lake) < 20
+           for a, b in ((origin, dest), (dest, origin))):
+        # Road points along I-80, I-70 and US-40 from the documented OSM corridor.
+        # Preserve the same eight-request budget and normal acceptance criteria.
+        points[:3] = [(41.68827, -108.83989), (39.27622, -108.24873), (40.52867, -107.58173)]
+    else:
+        # Keep the wider detours and probe the centre as well on sparse roads.
+        points[2] = ((origin[0] + dest[0]) / 2, (origin[1] + dest[1]) / 2)
+    return points
 
 
 @dataclass
@@ -223,12 +241,8 @@ def three_routes(
 
     from_detours = 0
     if len(accepted) < 3:
-        wps = detour_waypoints(origin, dest)
-        if base.provider == "openrouteservice-hgv":
-            # Probe the centre of long corridors too. Large lateral offsets
-            # often land far from an HGV-accessible road in mountain regions.
-            mid = tuple((a + b) / 2 for a, b in zip(origin, dest))
-            wps[2:4] = [mid, offset_point(*mid, bearing_rad(*origin, *dest) + math.pi / 2, 0.05 * haversine_mi(*origin, *dest))]
+        waypoints = truck_waypoints if base.provider == "openrouteservice-hgv" else detour_waypoints
+        wps = waypoints(origin, dest)
 
         def via(wp: LatLon) -> ProviderRoute | None:
             try:

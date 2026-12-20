@@ -36,3 +36,20 @@ def test_hosted_hgv_avoids_unsupported_long_alternative_requests(monkeypatch):
         routing.ors_routes(Config.from_settings().ors_base_url, "test-credential", [(39.74, -105), end], True)
     assert "alternative_routes" not in calls[0]
     assert calls[1]["alternative_routes"]["target_count"] == 3
+
+
+def test_truck_waypoints_are_live_queries_in_both_directions():
+    from .fakes import curved_line, make_route
+
+    denver, salt_lake = (39.74, -105), (40.76, -111.89)
+    assert routing.truck_waypoints(denver, salt_lake)[:3] == routing.truck_waypoints(salt_lake, denver)[:3]
+    calls = []
+
+    def fetch(points, alternatives):
+        calls.append(points)
+        return [make_route(curved_line(points[0], points[-1], 0.0), provider="openrouteservice-hgv")]
+
+    routes, detours = routing.three_routes(denver, salt_lake, fetch)
+    assert len(calls) == 9
+    assert all(q[0] == denver and q[-1] == salt_lake for q in calls)
+    assert len(routes) == 1 and detours == 0  # identical live alternatives stay excluded
